@@ -1,6 +1,22 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, Trash2 } from 'lucide-react';
+import {
+  AlertCircle,
+  CalendarDays,
+  CheckCircle2,
+  LayoutList,
+  MapPin,
+  Moon,
+  Plus,
+  Search,
+  Sparkles,
+  Sun,
+  Sunrise,
+  Trash2,
+  Users,
+  Wrench,
+  X,
+} from 'lucide-react';
 import { AppShell } from '../components/AppShell';
 import { Modal } from '../components/Modal';
 import { StatusBadge } from '../components/StatusBadge';
@@ -18,17 +34,72 @@ import { useFest } from '../state/FestContext';
 import type { ScheduleDay } from '../types/fest';
 import { APP_TODAY_LABEL, formatINRPlain } from '../utils/format';
 
-const HOURS = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]; // 13 columns: 9 AM .. 9 PM
+type ViewMode = 'agenda' | 'timeline';
+type TypeFilter = 'all' | 'event' | 'setup' | 'clash';
+
+const HOURS = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]; // 9 AM .. 9 PM
 
 function formatHour(h: number): string {
+  if (h === 12) return '12:00 PM';
+  if (h > 12) return `${h - 12}:00 PM`;
+  return `${h}:00 AM`;
+}
+
+function formatHourShort(h: number): string {
   if (h === 12) return '12 PM';
   if (h > 12) return `${h - 12} PM`;
   return `${h} AM`;
 }
 
+function formatDayDate(startIso: string, offsetDays: number): { short: string; weekday: string } {
+  const [y, m, d] = startIso.split('-').map(Number);
+  if (!y || !m || !d) return { short: '', weekday: '' };
+  const date = new Date(y, m - 1, d + offsetDays);
+  return {
+    short: date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }),
+    weekday: date.toLocaleDateString('en-GB', { weekday: 'short' }),
+  };
+}
+
+function durationLabel(start: number, end: number): string {
+  const diff = end - start;
+  return diff === 1 ? '1 hr' : `${diff} hrs`;
+}
+
+function cleanTitle(title: string): string {
+  return title.replace(/^(Clash|Setup):\s*/i, '');
+}
+
+function timePeriod(startHour: number): 'morning' | 'afternoon' | 'evening' {
+  if (startHour < 12) return 'morning';
+  if (startHour < 17) return 'afternoon';
+  return 'evening';
+}
+
+const PERIOD_META = {
+  morning: {
+    label: 'Morning',
+    range: '9:00 AM – 12:00 PM',
+    icon: Sunrise,
+    iconWrap: 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]',
+  },
+  afternoon: {
+    label: 'Afternoon',
+    range: '12:00 PM – 5:00 PM',
+    icon: Sun,
+    iconWrap: 'bg-[#EEF2FF] text-[#1F4FD8] border-[#C7D2FE]',
+  },
+  evening: {
+    label: 'Evening',
+    range: '5:00 PM – 9:00 PM',
+    icon: Moon,
+    iconWrap: 'bg-[#F3F4F6] text-[#374151] border-[#D1D5DB]',
+  },
+} as const;
+
 export function SchedulePage() {
   const { activeFestId } = useAuth();
-  const { syncVenues, syncScheduleSlots, showToast } = useFest();
+  const { state, syncVenues, syncScheduleSlots, showToast } = useFest();
 
   const [venues, setVenues] = useState<ApiVenue[]>([]);
   const [slots, setSlots] = useState<ApiScheduleSlot[]>([]);
@@ -37,6 +108,11 @@ export function SchedulePage() {
   const [submitting, setSubmitting] = useState(false);
 
   const [day, setDay] = useState<ScheduleDay>(1);
+  const [viewMode, setViewMode] = useState<ViewMode>('agenda');
+  const [venueFilter, setVenueFilter] = useState('all');
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+
   const [addOpen, setAddOpen] = useState(false);
   const [editingSlotId, setEditingSlotId] = useState<string | null>(null);
 
@@ -101,11 +177,59 @@ export function SchedulePage() {
     });
   };
 
-  const daySlots = useMemo(() => slots.filter((s) => s.day === day), [slots, day]);
+  const venueMap = useMemo(() => {
+    const map = new Map<string, ApiVenue>();
+    for (const v of venues) map.set(v.id, v);
+    return map;
+  }, [venues]);
+
+  const dayCards = useMemo(
+    () =>
+      ([1, 2, 3] as ScheduleDay[]).map((d) => {
+        const dSlots = slots.filter((s) => s.day === d);
+        const events = dSlots.filter((s) => s.kind === 'event').length;
+        const setups = dSlots.filter((s) => s.kind === 'setup').length;
+        const clashCount = dSlots.filter((s) => s.clash).length;
+        const date = formatDayDate(state.festDetails.startDate, d - 1);
+        return {
+          id: d,
+          title: `Day ${d}`,
+          dateLabel: date.short ? `${date.weekday}, ${date.short}` : `Day ${d}`,
+          count: dSlots.length,
+          events,
+          setups,
+          clashCount,
+        };
+      }),
+    [slots, state.festDetails.startDate]
+  );
+
+  const daySlots = useMemo(
+    () =>
+      slots
+        .filter((s) => s.day === day)
+        .sort(
+          (a, b) =>
+            a.startHour - b.startHour || a.endHour - b.endHour || a.title.localeCompare(b.title)
+        ),
+    [slots, day]
+  );
+
   const clashes = useMemo(() => daySlots.filter((s) => s.clash), [daySlots]);
-  const activeClash = clashes[0] || null;
   const setupCount = daySlots.filter((s) => s.kind === 'setup').length;
   const eventCount = daySlots.filter((s) => s.kind === 'event').length;
+  const activeVenueCount = new Set(daySlots.map((s) => s.venueId)).size;
+
+  const hourlyLoad = useMemo(() => {
+    const data = HOURS.slice(0, -1).map((h) => {
+      const active = daySlots.filter((s) => h >= s.startHour && h < s.endHour);
+      const hasClash = active.some((s) => s.clash);
+      return { hour: h, count: active.length, hasClash };
+    });
+    const maxCount = Math.max(1, ...data.map((d) => d.count));
+    const peak = data.reduce((best, cur) => (cur.count > best.count ? cur : best), data[0]);
+    return { data, maxCount, peak };
+  }, [daySlots]);
 
   const modalSlot = useMemo(
     () => daySlots.find((s) => s.id === editingSlotId) ?? null,
@@ -120,6 +244,35 @@ export function SchedulePage() {
       endHour: slot.endHour,
     });
   };
+
+  const hasFilters = venueFilter !== 'all' || typeFilter !== 'all' || searchQuery.trim().length > 0;
+
+  const filteredSlots = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return daySlots.filter((s) => {
+      if (venueFilter !== 'all' && s.venueId !== venueFilter) return false;
+      if (typeFilter === 'event' && s.kind !== 'event') return false;
+      if (typeFilter === 'setup' && s.kind !== 'setup') return false;
+      if (typeFilter === 'clash' && !s.clash) return false;
+      if (q) {
+        const venueName = venueMap.get(s.venueId)?.name.toLowerCase() ?? '';
+        if (!s.title.toLowerCase().includes(q) && !venueName.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [daySlots, venueFilter, typeFilter, searchQuery, venueMap]);
+
+  const groupedSlots = useMemo(() => {
+    const groups: Record<'morning' | 'afternoon' | 'evening', ApiScheduleSlot[]> = {
+      morning: [],
+      afternoon: [],
+      evening: [],
+    };
+    for (const s of filteredSlots) {
+      groups[timePeriod(s.startHour)].push(s);
+    }
+    return groups;
+  }, [filteredSlots]);
 
   const quickSuggestions = useMemo(() => {
     if (!modalSlot) return [];
@@ -144,16 +297,15 @@ export function SchedulePage() {
           end > s.startHour
       );
 
-    // 1) Try moving to another free venue at the exact same hour
     for (const v of venues) {
       if (v.id === modalSlot.venueId) continue;
       if (isFree(v.id, modalSlot.startHour, modalSlot.endHour)) {
         suggestions.push({
           id: `alt-venue-${v.id}`,
-          label: `Move to ${v.name} (${formatHour(modalSlot.startHour)} – ${formatHour(
+          label: `${v.name} · ${formatHour(modalSlot.startHour)} – ${formatHour(
             modalSlot.endHour
-          )})`,
-          detail: `${v.name} is completely open during this window.`,
+          )}`,
+          detail: `${v.name} is completely open during this time.`,
           badge: 'Open venue',
           tone: 'green',
           venueId: v.id,
@@ -164,14 +316,13 @@ export function SchedulePage() {
       }
     }
 
-    // 2) Try finding a free time window at the same venue
     for (let h = 9; h + duration <= 21; h += 1) {
       if (h === modalSlot.startHour) continue;
       if (isFree(modalSlot.venueId, h, h + duration)) {
-        const currentVenueName = venues.find((v) => v.id === modalSlot.venueId)?.name || 'venue';
+        const currentVenueName = venueMap.get(modalSlot.venueId)?.name || 'venue';
         suggestions.push({
           id: `alt-time-${h}`,
-          label: `Shift at ${currentVenueName} to ${formatHour(h)} – ${formatHour(h + duration)}`,
+          label: `${currentVenueName} · ${formatHour(h)} – ${formatHour(h + duration)}`,
           detail: `Uses an open ${duration}-hour window on Day ${day}.`,
           badge: 'Same venue',
           tone: 'amber',
@@ -184,19 +335,47 @@ export function SchedulePage() {
     }
 
     return suggestions;
-  }, [day, daySlots, modalSlot, venues]);
+  }, [day, daySlots, modalSlot, venues, venueMap]);
+
+  const newSlotOverlap = useMemo(
+    () =>
+      daySlots.find(
+        (s) =>
+          s.venueId === newSlot.venueId &&
+          newSlot.startHour < s.endHour &&
+          newSlot.endHour > s.startHour
+      ) ?? null,
+    [daySlots, newSlot.venueId, newSlot.startHour, newSlot.endHour]
+  );
+
+  const visibleVenues =
+    venueFilter === 'all' ? venues : venues.filter((v) => v.id === venueFilter);
+
+  const handleStartHourChange = (nextStart: number) => {
+    setNewSlot((prev) => ({
+      ...prev,
+      startHour: nextStart,
+      endHour: prev.endHour <= nextStart ? Math.min(21, nextStart + 1) : prev.endHour,
+    }));
+  };
 
   const handleAddSlot = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeFestId || !newSlot.title.trim() || !newSlot.venueId || newSlot.endHour <= newSlot.startHour) {
+    if (
+      !activeFestId ||
+      !newSlot.title.trim() ||
+      !newSlot.venueId ||
+      newSlot.endHour <= newSlot.startHour
+    ) {
       return;
     }
     setSubmitting(true);
     try {
+      const trimmed = newSlot.title.trim();
       const formattedTitle =
-        newSlot.kind === 'setup' && !newSlot.title.toLowerCase().startsWith('setup')
-          ? `Setup: ${newSlot.title.trim()}`
-          : newSlot.title.trim();
+        newSlot.kind === 'setup' && !trimmed.toLowerCase().startsWith('setup')
+          ? `Setup: ${trimmed}`
+          : trimmed;
 
       const res = await createScheduleSlotApi(activeFestId, {
         venueId: newSlot.venueId,
@@ -274,18 +453,27 @@ export function SchedulePage() {
     }
   };
 
+  const clearFilters = () => {
+    setVenueFilter('all');
+    setTypeFilter('all');
+    setSearchQuery('');
+  };
+
   return (
     <AppShell
       title="Schedule"
       headerRight={
         <>
-          <span className="text-[13px] text-[#6B7280] tabular-nums">{APP_TODAY_LABEL}</span>
+          <span className="hidden text-[13px] text-[#6B7280] tabular-nums sm:inline">
+            {APP_TODAY_LABEL}
+          </span>
           <button
             type="button"
             disabled={!activeFestId || venues.length === 0}
             onClick={() => setAddOpen(true)}
-            className="h-9 rounded-[6px] bg-[#1F4FD8] px-3.5 text-[13px] font-medium text-white hover:bg-[#1A42B8] disabled:opacity-50"
+            className="inline-flex h-9 items-center gap-1.5 rounded-[6px] bg-[#1F4FD8] px-3.5 text-[13px] font-medium text-white shadow-xs transition-colors hover:bg-[#1A42B8] disabled:opacity-50"
           >
+            <Plus className="h-4 w-4" />
             Add slot
           </button>
         </>
@@ -336,202 +524,662 @@ export function SchedulePage() {
           </Link>
         </div>
       ) : (
-        <div className="space-y-4">
-          {/* Day Tabs + Legend */}
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E5E7EB]">
-            <div className="flex items-center gap-6">
-              {([
-                { id: 1 as ScheduleDay, label: 'Day 1 · 12 Mar' },
-                { id: 2 as ScheduleDay, label: 'Day 2 · 13 Mar' },
-                { id: 3 as ScheduleDay, label: 'Day 3 · 14 Mar' },
-              ]).map((t) => (
+        <div className="space-y-5">
+          {/* Elegant Day Selector Cards */}
+          <section className="grid grid-cols-1 gap-3 md:grid-cols-3" aria-label="Select fest day">
+            {dayCards.map((card) => {
+              const active = day === card.id;
+              return (
                 <button
-                  key={t.id}
+                  key={card.id}
                   type="button"
-                  onClick={() => setDay(t.id)}
-                  className={`-mb-px border-b-2 pb-3 text-[14px] font-medium tabular-nums ${
-                    day === t.id
-                      ? 'border-[#1F4FD8] text-[#1F4FD8]'
-                      : 'border-transparent text-[#4B5563] hover:text-[#111827]'
+                  onClick={() => setDay(card.id)}
+                  aria-pressed={active}
+                  className={`group relative overflow-hidden rounded-[8px] border p-4 text-left transition-all ${
+                    active
+                      ? 'border-[#1F4FD8] bg-white shadow-sm ring-1 ring-[#1F4FD8]/20'
+                      : 'border-[#E5E7EB] bg-white hover:border-[#C7D2FE] hover:bg-[#F9FAFB]'
                   }`}
                 >
-                  {t.label}
-                </button>
-              ))}
-            </div>
+                  <span
+                    className={`absolute inset-x-0 top-0 h-[3px] transition-colors ${
+                      active ? 'bg-[#1F4FD8]' : 'bg-transparent group-hover:bg-[#DBEAFE]'
+                    }`}
+                    aria-hidden="true"
+                  />
 
-            <div className="flex items-center gap-4 pb-2.5 text-[12px] text-[#4B5563]">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-3.5 w-3 rounded-[2px] border border-[#C7D2FE] border-l-2 border-l-[#1F4FD8] bg-[#EEF2FF]" />
-                Event
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-3.5 w-3.5 rounded-[2px] border border-dashed border-[#9CA3AF] bg-[#F3F4F6]" />
-                Setup
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-3.5 w-3.5 rounded-[2px] border border-[#DC2626] bg-[#FEF2F2]" />
-                Clash
-              </span>
-            </div>
-          </div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div
+                        className={`text-[12px] font-semibold uppercase tracking-wide ${
+                          active ? 'text-[#1F4FD8]' : 'text-[#6B7280]'
+                        }`}
+                      >
+                        {card.title}
+                      </div>
+                      <div className="mt-0.5 text-[18px] font-semibold leading-6 text-[#111827] tabular-nums">
+                        {card.dateLabel}
+                      </div>
+                    </div>
 
-          {/* Clash Banner */}
-          {activeClash ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[#FECACA] bg-[#FEF2F2] px-4 py-3">
-              <div className="flex items-start gap-2.5">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#B91C1C]" strokeWidth={1.75} />
-                <div className="text-[13px]">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <StatusBadge label="Clash" tone="red" />
-                    <span className="font-semibold text-[#111827]">
-                      {clashes.length} clash{clashes.length === 1 ? '' : 'es'} on Day {day} —{' '}
-                      {venues.find((v) => v.id === activeClash.venueId)?.name} (
-                      {formatHour(activeClash.startHour)} – {formatHour(activeClash.endHour)})
+                    {card.clashCount > 0 ? (
+                      <StatusBadge label={`${card.clashCount} clash`} tone="red" />
+                    ) : (
+                      <StatusBadge label="Clear" tone="green" />
+                    )}
+                  </div>
+
+                  <div className="mt-3 flex items-center gap-3 text-[12px] text-[#4B5563] tabular-nums">
+                    <span className="inline-flex items-center gap-1">
+                      <Sparkles className="h-3.5 w-3.5 text-[#1F4FD8]" />
+                      {card.events} events
+                    </span>
+                    <span className="text-[#D1D5DB]">·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <Wrench className="h-3.5 w-3.5 text-[#6B7280]" />
+                      {card.setups} setups
                     </span>
                   </div>
-                  <p className="mt-1 text-[#4B5563]">{activeClash.clashReason}</p>
+                </button>
+              );
+            })}
+          </section>
+
+          {/* Day Snapshot + Hourly Rush Mini-Chart */}
+          <section className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:col-span-7">
+              <div className="rounded-[8px] border border-[#E5E7EB] bg-white p-3.5">
+                <div className="flex items-center gap-2 text-[12px] font-medium text-[#6B7280]">
+                  <span className="flex h-6 w-6 items-center justify-center rounded-[5px] bg-[#EEF2FF] text-[#1F4FD8]">
+                    <Sparkles className="h-3.5 w-3.5" />
+                  </span>
+                  Events
+                </div>
+                <div className="mt-2 text-[22px] font-semibold leading-7 text-[#111827] tabular-nums">
+                  {eventCount}
+                </div>
+              </div>
+
+              <div className="rounded-[8px] border border-[#E5E7EB] bg-white p-3.5">
+                <div className="flex items-center gap-2 text-[12px] font-medium text-[#6B7280]">
+                  <span className="flex h-6 w-6 items-center justify-center rounded-[5px] bg-[#F3F4F6] text-[#4B5563]">
+                    <Wrench className="h-3.5 w-3.5" />
+                  </span>
+                  Setups
+                </div>
+                <div className="mt-2 text-[22px] font-semibold leading-7 text-[#111827] tabular-nums">
+                  {setupCount}
+                </div>
+              </div>
+
+              <div className="rounded-[8px] border border-[#E5E7EB] bg-white p-3.5">
+                <div className="flex items-center gap-2 text-[12px] font-medium text-[#6B7280]">
+                  <span className="flex h-6 w-6 items-center justify-center rounded-[5px] bg-[#F0FDF4] text-[#16A34A]">
+                    <MapPin className="h-3.5 w-3.5" />
+                  </span>
+                  Venues
+                </div>
+                <div className="mt-2 text-[22px] font-semibold leading-7 text-[#111827] tabular-nums">
+                  {activeVenueCount}
+                  <span className="ml-1 text-[13px] font-normal text-[#6B7280]">
+                    / {venues.length}
+                  </span>
+                </div>
+              </div>
+
+              <div
+                className={`rounded-[8px] border p-3.5 ${
+                  clashes.length > 0
+                    ? 'border-[#FECACA] bg-[#FEF2F2]/70'
+                    : 'border-[#BBF7D0] bg-[#F0FDF4]/70'
+                }`}
+              >
+                <div
+                  className={`flex items-center gap-2 text-[12px] font-medium ${
+                    clashes.length > 0 ? 'text-[#B91C1C]' : 'text-[#166534]'
+                  }`}
+                >
+                  {clashes.length > 0 ? (
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  )}
+                  Status
+                </div>
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <span
+                    className={`text-[18px] font-semibold leading-7 tabular-nums ${
+                      clashes.length > 0 ? 'text-[#B91C1C]' : 'text-[#166534]'
+                    }`}
+                  >
+                    {clashes.length > 0 ? `${clashes.length} clash` : 'Clear'}
+                  </span>
+                  {clashes.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => openSlotModal(clashes[0])}
+                      className="rounded-[5px] bg-[#DC2626] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#B91C1C]"
+                    >
+                      Fix
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Sleek Day Activity Chart (9 AM – 9 PM) */}
+            <div className="flex flex-col justify-between rounded-[8px] border border-[#E5E7EB] bg-white px-4 py-3 xl:col-span-5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[13px] font-semibold text-[#111827]">
+                    Busy hours · Day {day}
+                  </h2>
+                  <p className="text-[11px] text-[#6B7280] tabular-nums">
+                    {hourlyLoad.peak.count > 0
+                      ? `Peak at ${formatHourShort(hourlyLoad.peak.hour)} (${hourlyLoad.peak.count} active)`
+                      : 'No activity scheduled'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3 text-[11px] text-[#6B7280]">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2 w-2 rounded-[2px] bg-[#1F4FD8]" />
+                    Active
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2 w-2 rounded-[2px] bg-[#DC2626]" />
+                    Clash
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-2.5 flex h-[48px] items-end gap-1.5">
+                {hourlyLoad.data.map((bar) => {
+                  const heightPct =
+                    bar.count === 0 ? 10 : Math.max(22, (bar.count / hourlyLoad.maxCount) * 100);
+                  return (
+                    <div
+                      key={bar.hour}
+                      className="flex flex-1 flex-col items-center gap-1"
+                      title={`${formatHourShort(bar.hour)}: ${bar.count} active${bar.hasClash ? ' (clash)' : ''}`}
+                    >
+                      <div className="flex h-[34px] w-full items-end">
+                        <div
+                          className={`w-full rounded-t-[3px] transition-all ${
+                            bar.count === 0
+                              ? 'bg-[#E5E7EB]'
+                              : bar.hasClash
+                                ? 'bg-[#DC2626]'
+                                : 'bg-[#1F4FD8]/85 hover:bg-[#1F4FD8]'
+                          }`}
+                          style={{ height: `${heightPct}%` }}
+                        />
+                      </div>
+                      <span className="text-[10px] leading-none text-[#6B7280] tabular-nums">
+                        {bar.hour % 3 === 0
+                          ? bar.hour === 12
+                            ? '12'
+                            : bar.hour > 12
+                              ? bar.hour - 12
+                              : bar.hour
+                          : ''}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+
+          {/* Clash Callout */}
+          {clashes.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[#FECACA] border-l-4 border-l-[#DC2626] bg-[#FEF2F2] px-4 py-3">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#B91C1C]" strokeWidth={2} />
+                <div className="text-[13px]">
+                  <span className="font-semibold text-[#991B1B]">
+                    {clashes.length} scheduling {clashes.length === 1 ? 'overlap' : 'overlaps'} on
+                    Day {day}:
+                  </span>{' '}
+                  <span className="text-[#7F1D1D]">
+                    {venueMap.get(clashes[0].venueId)?.name} ({formatHour(clashes[0].startHour)} –{' '}
+                    {formatHour(clashes[0].endHour)})
+                  </span>
+                  {clashes[0].clashReason && (
+                    <p className="mt-0.5 text-[12px] text-[#7F1D1D]/90">{clashes[0].clashReason}</p>
+                  )}
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => openSlotModal(activeClash)}
-                className="h-8 shrink-0 rounded-[6px] border border-[#FECACA] bg-white px-3 text-[12px] font-medium text-[#B91C1C] hover:bg-[#FEF2F2]"
+                onClick={() => openSlotModal(clashes[0])}
+                className="h-8 shrink-0 rounded-[6px] bg-[#DC2626] px-3.5 text-[12px] font-semibold text-white hover:bg-[#B91C1C]"
               >
-                Resolve clash
+                Fix clash now
               </button>
-            </div>
-          ) : (
-            <div className="flex items-center gap-2 rounded-[6px] border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-2.5 text-[13px] font-medium text-[#166534]">
-              <CheckCircle2 className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-              <span>No clashes on Day {day}. All venues maintain buffer spacing.</span>
             </div>
           )}
 
-          {/* 13-Column Timeline Matrix */}
-          <section className="overflow-hidden rounded-[6px] border border-[#E5E7EB] bg-white">
-            <div className="overflow-x-auto">
-              <div className="min-w-[980px]">
-                {/* Header row */}
-                <div className="grid grid-cols-[180px_1fr] border-b border-[#E5E7EB] bg-[#F7F8FA] text-[12px] font-medium text-[#4B5563]">
-                  <div className="flex items-center border-r border-[#E5E7EB] px-4 py-2.5">Venue</div>
-                  <div className="grid grid-cols-13">
-                    {HOURS.map((h) => (
-                      <div
-                        key={h}
-                        className="border-r border-[#E5E7EB] py-2.5 text-center last:border-r-0 tabular-nums"
-                      >
-                        {formatHour(h)}
-                      </div>
-                    ))}
-                  </div>
-                </div>
+          {/* Filter & View Switch Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[#E5E7EB] bg-white px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search event or venue..."
+                  aria-label="Search schedule"
+                  className="h-8 w-[200px] rounded-[6px] border border-[#D1D5DB] bg-[#F9FAFB] pl-8 pr-2.5 text-[13px] text-[#111827] placeholder:text-[#6B7280] focus:border-[#1F4FD8] focus:bg-white focus:outline-none"
+                />
+              </div>
 
-                {/* Venue rows */}
-                <div className="divide-y divide-[#E5E7EB]">
-                  {venues.map((venue) => {
-                    const rowSlots = daySlots.filter((s) => s.venueId === venue.id);
-                    const hasClash = rowSlots.some((s) => s.clash);
-                    const normalSlots = rowSlots.filter((s) => !s.clash);
-                    const clashSlots = rowSlots.filter((s) => s.clash);
+              <select
+                value={venueFilter}
+                onChange={(e) => setVenueFilter(e.target.value)}
+                aria-label="Filter by venue"
+                className="h-8 rounded-[6px] border border-[#D1D5DB] bg-white pl-3 text-[13px] text-[#111827]"
+              >
+                <option value="all">All venues</option>
+                {venues.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                  </option>
+                ))}
+              </select>
 
-                    return (
-                      <div key={venue.id} className="grid grid-cols-[180px_1fr]">
-                        <div className="flex flex-col justify-center border-r border-[#E5E7EB] px-4 py-3">
-                          <span className="text-[13px] font-semibold text-[#111827]">
-                            {venue.name}
+              <select
+                value={typeFilter}
+                onChange={(e) => setTypeFilter(e.target.value as TypeFilter)}
+                aria-label="Filter by type"
+                className="h-8 rounded-[6px] border border-[#D1D5DB] bg-white pl-3 text-[13px] text-[#111827]"
+              >
+                <option value="all">All types</option>
+                <option value="event">Events only</option>
+                <option value="setup">Setups only</option>
+                <option value="clash">Clashes only ({clashes.length})</option>
+              </select>
+
+              {hasFilters && (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="inline-flex h-8 items-center gap-1 rounded-[6px] px-2 text-[12px] font-medium text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Clear
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3">
+              <span className="hidden text-[12px] text-[#6B7280] tabular-nums sm:inline">
+                {filteredSlots.length} of {daySlots.length}
+              </span>
+              <div
+                className="inline-flex rounded-[6px] border border-[#D1D5DB] bg-[#F3F4F6] p-0.5 text-[12px]"
+                role="tablist"
+                aria-label="Schedule view"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'agenda'}
+                  onClick={() => setViewMode('agenda')}
+                  className={`inline-flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 font-medium transition-colors ${
+                    viewMode === 'agenda'
+                      ? 'bg-white text-[#111827] shadow-xs'
+                      : 'text-[#4B5563] hover:text-[#111827]'
+                  }`}
+                >
+                  <LayoutList className="h-3.5 w-3.5" />
+                  List
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'timeline'}
+                  onClick={() => setViewMode('timeline')}
+                  className={`inline-flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 font-medium transition-colors ${
+                    viewMode === 'timeline'
+                      ? 'bg-white text-[#111827] shadow-xs'
+                      : 'text-[#4B5563] hover:text-[#111827]'
+                  }`}
+                >
+                  <CalendarDays className="h-3.5 w-3.5" />
+                  Timeline
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* DEFAULT: Visual Vertical-Rail Agenda View */}
+          {viewMode === 'agenda' ? (
+            filteredSlots.length === 0 ? (
+              <div className="rounded-[8px] border border-[#E5E7EB] bg-white px-4 py-12 text-center">
+                <p className="text-[14px] font-medium text-[#111827]">
+                  {daySlots.length === 0
+                    ? `No slots scheduled on Day ${day} yet.`
+                    : 'No schedule items match your filter.'}
+                </p>
+                {hasFilters ? (
+                  <button
+                    type="button"
+                    onClick={clearFilters}
+                    className="mt-2 text-[13px] font-medium text-[#1F4FD8] hover:underline"
+                  >
+                    Show all Day {day} items
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setAddOpen(true)}
+                    className="mt-2 text-[13px] font-medium text-[#1F4FD8] hover:underline"
+                  >
+                    Add first slot
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-5">
+                {(['morning', 'afternoon', 'evening'] as const).map((period) => {
+                  const pSlots = groupedSlots[period];
+                  if (pSlots.length === 0) return null;
+                  const meta = PERIOD_META[period];
+                  const PeriodIcon = meta.icon;
+                  return (
+                    <section key={period} className="space-y-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
+                          <span
+                            className={`flex h-8 w-8 items-center justify-center rounded-[7px] border ${meta.iconWrap}`}
+                          >
+                            <PeriodIcon className="h-4 w-4" />
                           </span>
-                          <span className="mt-0.5 text-[11px] text-[#6B7280] tabular-nums">
-                            {venue.type} · {formatINRPlain(venue.capacity)} cap
-                          </span>
+                          <div>
+                            <h2 className="text-[15px] font-semibold leading-5 text-[#111827]">
+                              {meta.label}
+                            </h2>
+                            <p className="text-[12px] text-[#6B7280] tabular-nums">{meta.range}</p>
+                          </div>
                         </div>
+                        <span className="rounded-full border border-[#E5E7EB] bg-white px-2.5 py-0.5 text-[12px] font-medium text-[#4B5563] tabular-nums">
+                          {pSlots.length} {pSlots.length === 1 ? 'slot' : 'slots'}
+                        </span>
+                      </div>
 
-                        <div className="relative py-2.5">
-                          {/* Vertical guide lines across 13 columns */}
-                          <div className="pointer-events-none absolute inset-0 grid grid-cols-13">
-                            {HOURS.map((h) => (
+                      <ul className="space-y-2.5">
+                        {pSlots.map((slot, idx) => {
+                          const venue = venueMap.get(slot.venueId);
+                          const isLast = idx === pSlots.length - 1;
+                          const dotColor = slot.clash
+                            ? 'bg-[#DC2626] ring-4 ring-[#FEE2E2]'
+                            : slot.kind === 'setup'
+                              ? 'border-2 border-[#6B7280] bg-white'
+                              : 'bg-[#1F4FD8] ring-4 ring-[#EEF2FF]';
+                          const cardStyle = slot.clash
+                            ? 'border-[#FECACA] border-l-[3px] border-l-[#DC2626] bg-[#FEF2F2]/60 hover:bg-[#FEF2F2]'
+                            : slot.kind === 'setup'
+                              ? 'border-dashed border-[#D1D5DB] bg-[#F9FAFB] hover:border-[#9CA3AF] hover:bg-white'
+                              : 'border-[#E5E7EB] border-l-[3px] border-l-[#1F4FD8] bg-white hover:border-[#C7D2FE] hover:shadow-xs';
+
+                          return (
+                            <li
+                              key={slot.id}
+                              className="grid grid-cols-1 gap-2 sm:grid-cols-[132px_28px_1fr] sm:items-stretch sm:gap-0"
+                            >
+                              <div className="flex items-baseline gap-2 sm:flex-col sm:items-end sm:justify-center sm:pr-3 sm:text-right">
+                                <span className="text-[13px] font-semibold text-[#111827] tabular-nums">
+                                  {formatHour(slot.startHour)}
+                                </span>
+                                <span className="text-[11px] text-[#6B7280] tabular-nums">
+                                  to {formatHourShort(slot.endHour)} ·{' '}
+                                  {durationLabel(slot.startHour, slot.endHour)}
+                                </span>
+                              </div>
+
                               <div
-                                key={h}
-                                className="border-r border-[#F3F4F6] last:border-r-0"
+                                className="relative hidden flex-col items-center sm:flex"
+                                aria-hidden="true"
+                              >
+                                <span
+                                  className="h-1/2 w-px bg-[#E5E7EB]"
+                                  style={{ visibility: idx === 0 ? 'hidden' : 'visible' }}
+                                />
+                                <span
+                                  className={`relative z-10 h-2.5 w-2.5 shrink-0 rounded-full ${dotColor}`}
+                                />
+                                <span
+                                  className="h-1/2 w-px bg-[#E5E7EB]"
+                                  style={{ visibility: isLast ? 'hidden' : 'visible' }}
+                                />
+                              </div>
+
+                              <div
+                                className={`flex flex-col gap-2.5 rounded-[8px] border px-4 py-3 transition-all sm:flex-row sm:items-center sm:justify-between ${cardStyle}`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => openSlotModal(slot)}
+                                      className="text-left text-[14px] font-semibold leading-5 text-[#111827] hover:text-[#1F4FD8] hover:underline"
+                                    >
+                                      {cleanTitle(slot.title)}
+                                    </button>
+                                    <StatusBadge
+                                      label={
+                                        slot.clash
+                                          ? 'Clash'
+                                          : slot.kind === 'setup'
+                                            ? 'Setup'
+                                            : 'Event'
+                                      }
+                                      tone={
+                                        slot.clash
+                                          ? 'red'
+                                          : slot.kind === 'setup'
+                                            ? 'neutral'
+                                            : 'green'
+                                      }
+                                    />
+                                  </div>
+
+                                  <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-[#4B5563]">
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <MapPin className="h-3.5 w-3.5 shrink-0 text-[#6B7280]" />
+                                      <span className="font-medium text-[#374151]">
+                                        {venue?.name ?? slot.venueId}
+                                      </span>
+                                      {venue && (
+                                        <span className="text-[#9CA3AF]">({venue.type})</span>
+                                      )}
+                                    </span>
+                                    {venue && (
+                                      <span className="inline-flex items-center gap-1 text-[#6B7280] tabular-nums">
+                                        <Users className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" />
+                                        {formatINRPlain(venue.capacity)} cap
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex shrink-0 items-center gap-2">
+                                  {slot.clash ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => openSlotModal(slot)}
+                                      className="h-8 rounded-[6px] bg-[#DC2626] px-3 text-[12px] font-semibold text-white hover:bg-[#B91C1C]"
+                                    >
+                                      Fix clash
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => openSlotModal(slot)}
+                                      className="h-8 rounded-[6px] border border-[#D1D5DB] bg-white px-3 text-[12px] font-medium text-[#374151] hover:border-[#1F4FD8] hover:text-[#1F4FD8]"
+                                    >
+                                      Edit / move
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </section>
+                  );
+                })}
+              </div>
+            )
+          ) : (
+            /* OPTIONAL: Polished 12-Hour Timeline Grid */
+            <section className="overflow-hidden rounded-[8px] border border-[#E5E7EB] bg-white">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E7EB] bg-[#F9FAFB] px-4 py-2 text-[12px] text-[#4B5563]">
+                <span>Click any block to move, delete, or resolve overlaps.</span>
+                <div className="flex items-center gap-4">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-3 w-3 rounded-[2px] border border-[#C7D2FE] border-l-2 border-l-[#1F4FD8] bg-[#EEF2FF]" />
+                    Event
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-3 w-3 rounded-[2px] border border-dashed border-[#9CA3AF] bg-[#F3F4F6]" />
+                    Setup
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-3 w-3 rounded-[2px] border border-[#DC2626] bg-[#FEF2F2]" />
+                    Clash
+                  </span>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <div className="min-w-[1040px]">
+                  <div className="grid grid-cols-[180px_1fr] border-b border-[#E5E7EB] bg-[#F7F8FA] text-[12px] font-medium text-[#4B5563]">
+                    <div className="flex items-center border-r border-[#E5E7EB] px-4 py-2.5">
+                      Venue
+                    </div>
+                    <div className="grid grid-cols-12">
+                      {HOURS.slice(0, -1).map((h) => (
+                        <div
+                          key={h}
+                          className="border-r border-[#E5E7EB] py-2.5 text-center last:border-r-0 tabular-nums"
+                        >
+                          {formatHourShort(h)}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-[#E5E7EB]">
+                    {visibleVenues.map((venue) => {
+                      const rowSlots = filteredSlots.filter((s) => s.venueId === venue.id);
+                      const hasClash = rowSlots.some((s) => s.clash);
+                      const normalSlots = rowSlots.filter((s) => !s.clash);
+                      const clashSlots = rowSlots.filter((s) => s.clash);
+                      const statusDot =
+                        venue.status === 'Ready'
+                          ? 'bg-[#16A34A]'
+                          : venue.status === 'Setup'
+                            ? 'bg-[#D97706]'
+                            : 'bg-[#DC2626]';
+
+                      return (
+                        <div key={venue.id} className="grid grid-cols-[180px_1fr]">
+                          <div className="flex flex-col justify-center border-r border-[#E5E7EB] px-4 py-3">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`h-2 w-2 shrink-0 rounded-full ${statusDot}`}
+                                title={`Status: ${venue.status}`}
                               />
-                            ))}
+                              <span className="truncate text-[13px] font-semibold text-[#111827]">
+                                {venue.name}
+                              </span>
+                            </div>
+                            <span className="mt-0.5 pl-4 text-[11px] text-[#6B7280] tabular-nums">
+                              {venue.type} · {formatINRPlain(venue.capacity)} cap
+                            </span>
                           </div>
 
-                          {/* Top track: regular events and setup blocks */}
-                          <div className="relative z-10 grid min-h-[44px] grid-cols-13 items-center gap-y-1 px-0.5">
-                            {normalSlots.map((slot) => {
-                              const startCol = Math.max(1, slot.startHour - 8);
-                              const endCol = Math.min(14, slot.endHour - 8);
-                              return (
-                                <button
-                                  key={slot.id}
-                                  type="button"
-                                  onClick={() => openSlotModal(slot)}
-                                  style={{ gridColumn: `${startCol} / ${endCol}` }}
-                                  className={`mx-0.5 flex min-h-[40px] items-center rounded-[5px] px-2 py-1 text-left text-[11px] font-medium leading-[1.2] transition-opacity hover:opacity-90 ${
-                                    slot.kind === 'setup'
-                                      ? 'border border-dashed border-[#9CA3AF] bg-[#F3F4F6] text-[#374151]'
-                                      : 'border border-[#C7D2FE] border-l-[3px] border-l-[#1F4FD8] bg-[#EEF2FF] text-[#111827]'
-                                  }`}
-                                  title={`${slot.title} (${formatHour(slot.startHour)} – ${formatHour(
-                                    slot.endHour
-                                  )}) — Click to edit or remove`}
-                                >
-                                  <span className="break-words">{slot.title}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
+                          <div className="relative py-2.5">
+                            <div className="pointer-events-none absolute inset-0 grid grid-cols-12">
+                              {HOURS.slice(0, -1).map((h) => (
+                                <div
+                                  key={h}
+                                  className="border-r border-[#F3F4F6] last:border-r-0"
+                                />
+                              ))}
+                            </div>
 
-                          {/* Sub-track for clashes so overlap is unmistakable */}
-                          {hasClash && (
-                            <div className="relative z-10 mt-1.5 grid grid-cols-13 items-center px-0.5">
-                              {clashSlots.map((slot) => {
+                            <div className="relative z-10 grid min-h-[48px] grid-cols-12 items-center gap-y-1 px-0.5">
+                              {normalSlots.map((slot) => {
                                 const startCol = Math.max(1, slot.startHour - 8);
-                                const endCol = Math.min(14, slot.endHour - 8);
+                                const endCol = Math.min(13, slot.endHour - 8);
+                                const span = endCol - startCol;
                                 return (
                                   <button
                                     key={slot.id}
                                     type="button"
                                     onClick={() => openSlotModal(slot)}
                                     style={{ gridColumn: `${startCol} / ${endCol}` }}
-                                    className="mx-0.5 flex min-h-[40px] items-center rounded-[5px] border-[1.5px] border-[#DC2626] bg-[#FEF2F2] px-1.5 py-1 text-left text-[11px] font-semibold leading-[1.15] text-[#B91C1C]"
-                                    title="Click to resolve clash"
+                                    className={`mx-0.5 flex min-h-[44px] flex-col justify-center rounded-[6px] px-2.5 py-1.5 text-left transition-all ${
+                                      slot.kind === 'setup'
+                                        ? 'border border-dashed border-[#9CA3AF] bg-[#F3F4F6] text-[#374151] hover:bg-[#E5E7EB]'
+                                        : 'border border-[#C7D2FE] border-l-[3px] border-l-[#1F4FD8] bg-[#EEF2FF] text-[#111827] hover:bg-[#E0E7FF] hover:shadow-xs'
+                                    }`}
+                                    title={`${cleanTitle(slot.title)} (${formatHour(slot.startHour)} – ${formatHour(slot.endHour)})`}
                                   >
-                                    <span className="break-words">{slot.title}</span>
+                                    <span className="truncate text-[12px] font-semibold leading-tight">
+                                      {cleanTitle(slot.title)}
+                                    </span>
+                                    {span >= 2 && (
+                                      <span className="mt-0.5 truncate text-[10px] text-[#4B5563] tabular-nums">
+                                        {formatHourShort(slot.startHour)} –{' '}
+                                        {formatHourShort(slot.endHour)}
+                                      </span>
+                                    )}
                                   </button>
                                 );
                               })}
                             </div>
-                          )}
+
+                            {hasClash && (
+                              <div className="relative z-10 mt-1.5 grid grid-cols-12 items-center px-0.5">
+                                {clashSlots.map((slot) => {
+                                  const startCol = Math.max(1, slot.startHour - 8);
+                                  const endCol = Math.min(13, slot.endHour - 8);
+                                  return (
+                                    <button
+                                      key={slot.id}
+                                      type="button"
+                                      onClick={() => openSlotModal(slot)}
+                                      style={{ gridColumn: `${startCol} / ${endCol}` }}
+                                      className="mx-0.5 flex min-h-[42px] items-center rounded-[6px] border-[1.5px] border-[#DC2626] bg-[#FEF2F2] px-2.5 py-1 text-left text-[12px] font-semibold leading-tight text-[#B91C1C] hover:bg-[#FEE2E2]"
+                                      title="Click to fix clash"
+                                    >
+                                      <span className="truncate">{cleanTitle(slot.title)}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
-            </div>
-          </section>
-
-          {daySlots.length === 0 && (
-            <div className="rounded-[6px] border border-dashed border-[#D1D5DB] bg-white px-4 py-6 text-center text-[13px] text-[#6B7280]">
-              No slots scheduled on Day {day} yet. Click <strong>Add slot</strong> to schedule an event or setup block.
-            </div>
+            </section>
           )}
-
-          {/* Summary footer note */}
-          <div className="rounded-[6px] border border-[#E5E7EB] bg-white px-4 py-3 text-[13px] text-[#4B5563] tabular-nums">
-            Day {day} summary: {eventCount} events · {setupCount} setup blocks · {clashes.length}{' '}
-            clash{clashes.length === 1 ? '' : 'es'} unresolved. Turnaround buffer default is 30
-            minutes between events.
-          </div>
         </div>
       )}
 
       {/* Add Slot Modal */}
       <Modal
         open={addOpen}
-        title={`Add Day ${day} slot`}
+        title={`Add slot to Day ${day}`}
         onClose={() => setAddOpen(false)}
         footer={
           <>
@@ -560,11 +1208,12 @@ export function SchedulePage() {
             </label>
             <input
               id="slot-title"
+              autoFocus
               required
               placeholder="e.g. Photography walk briefing"
               value={newSlot.title}
               onChange={(e) => setNewSlot({ ...newSlot, title: e.target.value })}
-              className="mt-1 h-9 w-full rounded-[6px] border border-[#D1D5DB] px-3 text-[13px]"
+              className="mt-1 h-9 w-full rounded-[6px] border border-[#D1D5DB] px-3 text-[13px] focus:border-[#1F4FD8] focus:outline-none"
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -605,19 +1254,12 @@ export function SchedulePage() {
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label htmlFor="slot-start" className="block text-[13px] font-medium text-[#111827]">
-                Start hour
+                Start time
               </label>
               <select
                 id="slot-start"
                 value={newSlot.startHour}
-                onChange={(e) => {
-                  const start = Number(e.target.value);
-                  setNewSlot((prev) => ({
-                    ...prev,
-                    startHour: start,
-                    endHour: prev.endHour <= start ? start + 1 : prev.endHour,
-                  }));
-                }}
+                onChange={(e) => handleStartHourChange(Number(e.target.value))}
                 className="mt-1 h-9 w-full rounded-[6px] border border-[#D1D5DB] bg-white px-3 text-[13px]"
               >
                 {HOURS.slice(0, -1).map((h) => (
@@ -629,7 +1271,7 @@ export function SchedulePage() {
             </div>
             <div>
               <label htmlFor="slot-end" className="block text-[13px] font-medium text-[#111827]">
-                End hour
+                End time
               </label>
               <select
                 id="slot-end"
@@ -645,17 +1287,35 @@ export function SchedulePage() {
               </select>
             </div>
           </div>
+
+          {newSlotOverlap && (
+            <div className="flex items-start gap-2 rounded-[6px] border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-[12px] text-[#92400E]">
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                Heads up: this overlaps with{' '}
+                <strong>{cleanTitle(newSlotOverlap.title)}</strong> (
+                {formatHour(newSlotOverlap.startHour)} – {formatHour(newSlotOverlap.endHour)}). You
+                can still add it, and it will be flagged as a clash.
+              </span>
+            </div>
+          )}
         </form>
       </Modal>
 
       {/* Resolve Clash / Edit Slot Modal */}
       <Modal
         open={Boolean(modalSlot)}
-        title={modalSlot?.clash ? 'Resolve schedule clash' : modalSlot?.title || 'Manage slot'}
+        title={
+          modalSlot?.clash
+            ? 'Fix schedule clash'
+            : modalSlot
+              ? cleanTitle(modalSlot.title)
+              : 'Manage slot'
+        }
         subtitle={
           modalSlot?.clashReason ||
           (modalSlot
-            ? `${venues.find((v) => v.id === modalSlot.venueId)?.name ?? ''} · ${formatHour(
+            ? `${venueMap.get(modalSlot.venueId)?.name ?? ''} · Day ${modalSlot.day} · ${formatHour(
                 modalSlot.startHour
               )} – ${formatHour(modalSlot.endHour)}`
             : undefined)

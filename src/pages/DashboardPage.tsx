@@ -86,14 +86,6 @@ const APPROVAL_STATUS_OPTIONS: ApprovalItem['status'][] = [
   'Approved',
 ];
 
-function taskStripeClasses(status: TaskItem['status']): string {
-  if (status === 'Overdue') return 'border-l-4 border-l-[#DC2626] bg-[#FEF2F2]/40';
-  if (status === 'Due today') return 'border-l-4 border-l-[#D97706] bg-[#FFFBEB]/40';
-  if (status === 'In progress') return 'border-l-4 border-l-[#1F4FD8] bg-white';
-  if (status === 'On track') return 'border-l-4 border-l-[#16A34A] bg-white';
-  return 'border-l-4 border-l-[#9CA3AF] bg-[#F9FAFB]';
-}
-
 function taskDueClasses(status: TaskItem['status']): string {
   if (status === 'Overdue') return 'font-semibold text-[#B91C1C]';
   if (status === 'Due today') return 'font-semibold text-[#92400E]';
@@ -111,13 +103,6 @@ function taskSelectClasses(status: TaskItem['status']): string {
     return 'border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]';
   }
   return 'border-[#E5E7EB] bg-[#F3F4F6] text-[#374151]';
-}
-
-function approvalStripeClasses(status: ApprovalItem['status']): string {
-  if (status === 'Overdue') return 'border-l-4 border-l-[#DC2626] bg-[#FEF2F2]/40';
-  if (status === 'Waiting') return 'border-l-4 border-l-[#D97706] bg-[#FFFBEB]/40';
-  if (status === 'Ready') return 'border-l-4 border-l-[#1F4FD8] bg-white';
-  return 'border-l-4 border-l-[#16A34A] bg-[#F0FDF4]/40';
 }
 
 function approvalTone(status: ApprovalItem['status']): StatusTone {
@@ -550,16 +535,12 @@ export function DashboardPage() {
     let high = 0;
     let medium = 0;
     let low = 0;
-    const heatCounts = new Map<string, number>();
 
     for (const r of activeRisks) {
-      const score = r.likelihood * r.impact;
-      if (score >= 12) high += 1;
-      else if (score >= 6) medium += 1;
+      const severity = riskSeverity(r.likelihood * r.impact).label;
+      if (severity === 'High') high += 1;
+      else if (severity === 'Medium') medium += 1;
       else low += 1;
-
-      const key = `${r.likelihood}-${r.impact}`;
-      heatCounts.set(key, (heatCounts.get(key) ?? 0) + 1);
     }
 
     return {
@@ -569,7 +550,7 @@ export function DashboardPage() {
       medium,
       low,
       mitigatedCount,
-      heatCounts,
+      total: state.risks.length,
     };
   }, [state.risks]);
 
@@ -877,7 +858,7 @@ export function DashboardPage() {
         {/* Visual Overview Row */}
         <section className="grid grid-cols-1 gap-4 xl:grid-cols-12">
           {/* Budget breakdown bar chart */}
-          <div className="rounded-[6px] border border-[#E5E7EB] bg-white p-4 xl:col-span-6">
+          <div className="rounded-[6px] border border-[#E5E7EB] bg-white p-4 xl:col-span-5">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-[14px] font-semibold text-[#111827]">Budget breakdown</h2>
@@ -1002,103 +983,135 @@ export function DashboardPage() {
             </div>
           </div>
 
-          {/* Risk heat grid & severity counts */}
-          <div className="flex flex-col rounded-[6px] border border-[#E5E7EB] bg-white p-4 xl:col-span-3">
+          {/* Clean visual Risk overview chart card */}
+          <div className="flex flex-col rounded-[6px] border border-[#E5E7EB] bg-white p-4 xl:col-span-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-[14px] font-semibold text-[#111827]">Risk map</h2>
               <Link
                 to="/risks"
                 className="inline-flex items-center gap-1 text-[12px] font-medium text-[#1F4FD8] hover:underline"
               >
-                All
+                See all
                 <ArrowUpRight className="h-3.5 w-3.5" />
               </Link>
             </div>
 
-            <div className="mt-3 flex flex-1 items-center gap-3">
-              <div
-                className="grid shrink-0 grid-cols-5 gap-1"
-                aria-label="5 by 5 active risk likelihood and impact matrix"
-              >
-                {[5, 4, 3, 2, 1].map((impact) =>
-                  [1, 2, 3, 4, 5].map((likelihood) => {
-                    const score = likelihood * impact;
-                    const count = riskMetrics.heatCounts.get(`${likelihood}-${impact}`) ?? 0;
-                    const bg =
-                      score >= 12
-                        ? count > 0
-                          ? 'bg-[#DC2626] text-white'
-                          : 'bg-[#FEE2E2]'
-                        : score >= 6
-                          ? count > 0
-                            ? 'bg-[#D97706] text-white'
-                            : 'bg-[#FEF3C7]'
-                          : count > 0
-                            ? 'bg-[#16A34A] text-white'
-                            : 'bg-[#DCFCE7]';
-                    return (
-                      <div
-                        key={`${likelihood}-${impact}`}
-                        className={`flex h-5 w-5 items-center justify-center rounded-[3px] text-[10px] font-semibold tabular-nums ${bg}`}
-                        title={`Likelihood ${likelihood}, Impact ${impact} (Score ${score}): ${count} active`}
-                      >
-                        {count > 0 ? count : ''}
-                      </div>
-                    );
-                  })
-                )}
+            <div className="mt-2.5 flex items-baseline justify-between gap-2">
+              <div className="flex items-baseline gap-2">
+                <span className="text-[26px] font-semibold leading-8 tracking-[-0.01em] text-[#111827] tabular-nums">
+                  {riskMetrics.activeRisks.length}
+                </span>
+                <span className="text-[13px] text-[#4B5563]">
+                  active {riskMetrics.activeRisks.length === 1 ? 'risk' : 'risks'}
+                </span>
               </div>
-
-              <div className="flex-1 space-y-2 text-[12px]">
-                <div className="flex items-center justify-between">
-                  <span className="text-[#4B5563]">High (12+)</span>
-                  <span className="font-semibold text-[#B91C1C] tabular-nums">
-                    {riskMetrics.high}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-[#4B5563]">Medium (6–11)</span>
-                  <span className="font-semibold text-[#92400E] tabular-nums">
-                    {riskMetrics.medium}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-[#4B5563]">Low (1–5)</span>
-                  <span className="font-semibold text-[#166534] tabular-nums">
-                    {riskMetrics.low}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between border-t border-[#E5E7EB] pt-1.5">
-                  <span className="text-[#6B7280]">Mitigated</span>
-                  <span className="font-medium text-[#374151] tabular-nums">
-                    {riskMetrics.mitigatedCount}
-                  </span>
-                </div>
-              </div>
+              <StatusBadge
+                label={
+                  riskMetrics.high > 0
+                    ? `${riskMetrics.high} urgent`
+                    : riskMetrics.activeRisks.length > 0
+                      ? 'Watching'
+                      : 'All clear'
+                }
+                tone={
+                  riskMetrics.high > 0
+                    ? 'red'
+                    : riskMetrics.activeRisks.length > 0
+                      ? 'amber'
+                      : 'green'
+                }
+              />
             </div>
-            <p className="mt-2 text-[11px] text-[#6B7280]">
-              Likelihood → · Impact ↑ (active risks only)
+
+            <div className="mt-4 flex flex-1 flex-col justify-center space-y-3">
+              {[
+                {
+                  label: 'Urgent',
+                  note: 'Needs action now',
+                  count: riskMetrics.high,
+                  bar: 'bg-[#DC2626]',
+                  track: 'bg-[#FEE2E2]',
+                  countColor: 'text-[#B91C1C]',
+                },
+                {
+                  label: 'Watch',
+                  note: 'Check regularly',
+                  count: riskMetrics.medium,
+                  bar: 'bg-[#D97706]',
+                  track: 'bg-[#FEF3C7]',
+                  countColor: 'text-[#92400E]',
+                },
+                {
+                  label: 'Low',
+                  note: 'Minor issue',
+                  count: riskMetrics.low,
+                  bar: 'bg-[#16A34A]',
+                  track: 'bg-[#DCFCE7]',
+                  countColor: 'text-[#166534]',
+                },
+                {
+                  label: 'Fixed',
+                  note: 'Taken care of',
+                  count: riskMetrics.mitigatedCount,
+                  bar: 'bg-[#64748B]',
+                  track: 'bg-[#F1F5F9]',
+                  countColor: 'text-[#334155]',
+                },
+              ].map((row) => {
+                const widthPct =
+                  riskMetrics.total > 0 && row.count > 0
+                    ? Math.max(8, Math.round((row.count / riskMetrics.total) * 100))
+                    : 0;
+                return (
+                  <Link
+                    key={row.label}
+                    to="/risks"
+                    className="group block rounded-[6px] px-1.5 py-1 transition-colors hover:bg-[#F7F8FA]"
+                    title={`${row.label}: ${row.count} of ${riskMetrics.total} risks`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[13px]">
+                      <span className="flex items-baseline gap-2">
+                        <span className="font-medium text-[#111827]">{row.label}</span>
+                        <span className="text-[12px] text-[#6B7280]">{row.note}</span>
+                      </span>
+                      <span className={`font-semibold tabular-nums ${row.countColor}`}>
+                        {row.count}
+                      </span>
+                    </div>
+                    <div className={`mt-1.5 h-2.5 w-full overflow-hidden rounded-full ${row.track}`}>
+                      <div
+                        className={`h-full rounded-full transition-all ${row.bar}`}
+                        style={{ width: `${widthPct}%` }}
+                      />
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+
+            <p className="mt-3 border-t border-[#E5E7EB] pt-2.5 text-[12px] text-[#6B7280] tabular-nums">
+              {riskMetrics.total} total risks tracked · Click a bar to manage
             </p>
           </div>
         </section>
 
         {/* Two-column operational grid */}
-        <section className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        <section className="grid grid-cols-1 items-stretch gap-4 xl:grid-cols-2">
           {/* Today's urgent tasks */}
-          <div className="overflow-hidden rounded-[6px] border border-[#E5E7EB] bg-white xl:col-span-7">
-            <div className="space-y-3 border-b border-[#E5E7EB] px-5 py-4">
+          <div className="flex flex-col overflow-hidden rounded-[6px] border border-[#E5E7EB] bg-white">
+            <div className="flex flex-col justify-between gap-2.5 border-b border-[#E5E7EB] px-4 py-3 xl:min-h-[92px]">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-baseline gap-2.5">
-                  <h2 className="text-[16px] font-semibold text-[#111827]">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-[14px] font-semibold text-[#111827]">
                     Today&apos;s urgent tasks
                   </h2>
-                  <span className="text-[13px] font-medium text-[#4B5563] tabular-nums">
-                    {taskMetrics.counts.open} to do
+                  <span className="text-[12px] text-[#6B7280] tabular-nums">
+                    {taskMetrics.counts.open} open
                   </span>
                 </div>
 
                 <div
-                  className="inline-flex rounded-[6px] border border-[#D1D5DB] bg-[#F3F4F6] p-0.5 text-[13px]"
+                  className="inline-flex rounded-[6px] border border-[#E5E7EB] bg-[#F7F8FA] p-0.5 text-[12px]"
                   role="tablist"
                   aria-label="Filter tasks"
                 >
@@ -1116,10 +1129,10 @@ export function DashboardPage() {
                       role="tab"
                       aria-selected={taskFilter === tab.id}
                       onClick={() => setTaskFilter(tab.id)}
-                      className={`rounded-[5px] px-2.5 py-1.5 font-medium transition-colors tabular-nums ${
+                      className={`rounded-[4px] px-2 py-1 font-medium transition-colors tabular-nums ${
                         taskFilter === tab.id
                           ? 'bg-white text-[#111827] shadow-xs'
-                          : 'text-[#4B5563] hover:text-[#111827]'
+                          : 'text-[#6B7280] hover:text-[#111827]'
                       }`}
                     >
                       {tab.label}
@@ -1130,8 +1143,8 @@ export function DashboardPage() {
 
               {/* Search & area filter bar */}
               <div className="flex flex-wrap items-center gap-2">
-                <div className="relative min-w-[200px] flex-1">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B7280]" />
+                <div className="relative min-w-[180px] flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]" />
                   <input
                     ref={searchInputRef}
                     type="search"
@@ -1139,14 +1152,14 @@ export function DashboardPage() {
                     onChange={(e) => setTaskQuery(e.target.value)}
                     placeholder="Search task, person, or team..."
                     aria-label="Search tasks"
-                    className="h-9 w-full rounded-[6px] border border-[#D1D5DB] bg-[#F9FAFB] pl-9 pr-3 text-[13px] text-[#111827] placeholder:text-[#6B7280] focus:border-[#1F4FD8] focus:bg-white focus:outline-none"
+                    className="h-8 w-full rounded-[6px] border border-[#E5E7EB] bg-[#F7F8FA] pl-8 pr-2.5 text-[12px] text-[#111827] placeholder:text-[#6B7280] focus:border-[#1F4FD8] focus:bg-white focus:outline-none"
                   />
                 </div>
                 <select
                   value={taskAreaFilter}
                   onChange={(e) => setTaskAreaFilter(e.target.value)}
                   aria-label="Filter tasks by area"
-                  className="h-9 rounded-[6px] border border-[#D1D5DB] bg-[#F9FAFB] px-3 text-[13px] text-[#111827] focus:border-[#1F4FD8] focus:bg-white focus:outline-none"
+                  className="h-8 rounded-[6px] border border-[#E5E7EB] bg-[#F7F8FA] px-2.5 text-[12px] text-[#374151] focus:border-[#1F4FD8] focus:bg-white focus:outline-none"
                 >
                   <option value="all">All teams</option>
                   {availableAreas.map((area) => (
@@ -1159,7 +1172,7 @@ export function DashboardPage() {
                   <button
                     type="button"
                     onClick={resetTaskFilters}
-                    className="inline-flex h-9 items-center gap-1 rounded-[6px] border border-[#D1D5DB] bg-white px-2.5 text-[13px] font-medium text-[#374151] hover:bg-[#F3F4F6] hover:text-[#111827]"
+                    className="inline-flex h-8 items-center gap-1 rounded-[6px] px-2 text-[12px] font-medium text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827]"
                   >
                     <X className="h-3.5 w-3.5" />
                     Reset
@@ -1170,17 +1183,17 @@ export function DashboardPage() {
 
             {/* Inline Undo Bar on Task Delete */}
             {lastDeletedTask && (
-              <div className="flex items-center justify-between gap-2 border-b border-[#E5E7EB] bg-[#EEF2FF] px-5 py-2.5 text-[13px]">
+              <div className="flex items-center justify-between gap-2 border-b border-[#E5E7EB] bg-[#EEF2FF] px-4 py-2 text-[12px]">
                 <span className="truncate text-[#111827]">
                   Deleted <span className="font-semibold">{lastDeletedTask.title}</span>
                 </span>
-                <div className="flex shrink-0 items-center gap-3">
+                <div className="flex shrink-0 items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => void handleUndoDelete()}
                     className="inline-flex items-center gap-1 font-semibold text-[#1F4FD8] hover:underline"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" />
+                    <RotateCcw className="h-3 w-3" />
                     Undo
                   </button>
                   <button
@@ -1189,184 +1202,166 @@ export function DashboardPage() {
                     aria-label="Dismiss undo notice"
                     className="text-[#4B5563] hover:text-[#111827]"
                   >
-                    <X className="h-4 w-4" />
+                    <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
             )}
 
-            <div className="p-4">
-              {opsLoading ? (
-                <div className="py-10 text-center text-[13px] text-[#6B7280]">Loading tasks…</div>
-              ) : opsError ? (
-                <div className="rounded-[6px] border border-[#FECACA] bg-[#FEF2F2] p-4">
-                  <div className="flex items-start gap-2 text-[13px] font-medium text-[#B91C1C]">
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span>{opsError}</span>
-                  </div>
-                  {activeFestId && (
+            {opsLoading ? (
+              <div className="flex-1 py-10 text-center text-[13px] text-[#6B7280]">
+                Loading tasks…
+              </div>
+            ) : opsError ? (
+              <div className="m-4 rounded-[6px] border border-[#FECACA] bg-[#FEF2F2] p-4">
+                <div className="flex items-start gap-2 text-[13px] font-medium text-[#B91C1C]">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{opsError}</span>
+                </div>
+                {activeFestId && (
+                  <button
+                    type="button"
+                    onClick={() => void loadTasksAndSchedule(activeFestId)}
+                    className="mt-3 h-8 rounded-[6px] bg-[#1F4FD8] px-3 text-[12px] font-medium text-white hover:bg-[#1A42B8]"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            ) : taskMetrics.filtered.length === 0 ? (
+              <div className="flex flex-1 flex-col items-center justify-center px-4 py-10 text-center">
+                <CheckCircle2 className="h-6 w-6 text-[#16A34A]" />
+                <p className="mt-2 text-[13px] font-medium text-[#111827]">
+                  No tasks match your current filters
+                </p>
+                <div className="mt-1.5 flex items-center gap-3 text-[12px] font-medium">
+                  {hasActiveTaskFilters && (
                     <button
                       type="button"
-                      onClick={() => void loadTasksAndSchedule(activeFestId)}
-                      className="mt-3 h-8 rounded-[6px] bg-[#1F4FD8] px-3 text-[12px] font-medium text-white hover:bg-[#1A42B8]"
+                      onClick={resetTaskFilters}
+                      className="text-[#1F4FD8] hover:underline"
                     >
-                      Retry
+                      Clear filters
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={openAddTaskModal}
+                    className="text-[#4B5563] hover:text-[#111827] hover:underline"
+                  >
+                    Add new task
+                  </button>
                 </div>
-              ) : taskMetrics.filtered.length === 0 ? (
-                <div className="flex flex-col items-center justify-center rounded-[6px] border border-dashed border-[#D1D5DB] px-4 py-10 text-center">
-                  <CheckCircle2 className="h-7 w-7 text-[#16A34A]" />
-                  <p className="mt-2 text-[14px] font-medium text-[#111827]">
-                    No tasks match your current filters
-                  </p>
-                  <div className="mt-2 flex items-center gap-3 text-[13px] font-medium">
-                    {hasActiveTaskFilters && (
-                      <button
-                        type="button"
-                        onClick={resetTaskFilters}
-                        className="text-[#1F4FD8] hover:underline"
-                      >
-                        Clear filters
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={openAddTaskModal}
-                      className="text-[#374151] hover:text-[#111827] hover:underline"
+              </div>
+            ) : (
+              <ul className="flex-1 divide-y divide-[#E5E7EB]">
+                {taskMetrics.filtered.map((task) => {
+                  const done = task.status === 'Done';
+                  return (
+                    <li
+                      key={task.id}
+                      className="flex items-start gap-3 px-4 py-3 transition-colors hover:bg-[#F7F8FA]"
                     >
-                      Add new task
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <ul className="space-y-3">
-                  {taskMetrics.filtered.map((task) => {
-                    const done = task.status === 'Done';
-                    return (
-                      <li
-                        key={task.id}
-                        className={`rounded-[6px] border border-[#E5E7EB] p-4 transition-colors ${taskStripeClasses(task.status)}`}
-                      >
-                        <div className="flex items-start gap-3.5">
-                          <input
-                            type="checkbox"
-                            id={`task-done-${task.id}`}
-                            checked={done}
+                      <input
+                        type="checkbox"
+                        id={`task-done-${task.id}`}
+                        checked={done}
+                        disabled={mutating}
+                        onChange={() => void handleToggleTaskDone(task.id)}
+                        aria-label={`Mark "${task.title}" as ${done ? 'in progress' : 'done'}`}
+                        className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-[#D1D5DB] accent-[#1F4FD8] focus:ring-2 focus:ring-[#1F4FD8]/30"
+                      />
+
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEditTaskModal(task)}
+                            className={`text-left text-[13px] font-semibold leading-5 hover:text-[#1F4FD8] hover:underline ${
+                              done ? 'text-[#6B7280] line-through' : 'text-[#111827]'
+                            }`}
+                            title="Click to edit task"
+                          >
+                            {task.title}
+                          </button>
+                          <span className="shrink-0 text-[12px] text-[#6B7280]">{task.area}</span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]">
+                          <span className={`inline-flex items-center gap-1 tabular-nums ${taskDueClasses(task.status)}`}>
+                            <Clock className="h-3.5 w-3.5 shrink-0" />
+                            Due: {task.due}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-[#4B5563]">
+                            <User className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" />
+                            {task.owner}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                          <select
+                            id={`task-status-${task.id}`}
+                            value={task.status}
                             disabled={mutating}
-                            onChange={() => void handleToggleTaskDone(task.id)}
-                            aria-label={`Mark "${task.title}" as ${done ? 'in progress' : 'done'}`}
-                            className="mt-1 h-5 w-5 shrink-0 cursor-pointer rounded border-[#9CA3AF] accent-[#1F4FD8] focus:ring-2 focus:ring-[#1F4FD8]/30"
-                          />
+                            onChange={(e) =>
+                              void handleInlineTaskStatus(
+                                task.id,
+                                e.target.value as TaskItem['status']
+                              )
+                            }
+                            aria-label={`Change status for "${task.title}"`}
+                            className={`h-7 rounded-[6px] border pl-2 text-[12px] font-medium focus:outline-none ${taskSelectClasses(task.status)}`}
+                          >
+                            {TASK_STATUS_OPTIONS.map((opt) => (
+                              <option key={opt} value={opt} className="bg-white text-[#111827]">
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
 
-                          <div className="min-w-0 flex-1 space-y-2.5">
-                            {/* Title row */}
-                            <div className="flex flex-wrap items-start justify-between gap-2">
-                              <button
-                                type="button"
-                                onClick={() => openEditTaskModal(task)}
-                                className={`text-left text-[15px] font-semibold leading-6 hover:text-[#1F4FD8] hover:underline ${
-                                  done ? 'text-[#6B7280] line-through' : 'text-[#111827]'
-                                }`}
-                                title="Click to edit task"
-                              >
-                                {task.title}
-                              </button>
-                              <span className="shrink-0 rounded-[6px] border border-[#E5E7EB] bg-white px-2 py-0.5 text-[12px] font-medium text-[#374151]">
-                                {task.area}
-                              </span>
-                            </div>
-
-                            {/* Readable labeled metadata */}
-                            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[13px]">
-                              <span className={`inline-flex items-center gap-1.5 tabular-nums ${taskDueClasses(task.status)}`}>
-                                <Clock className="h-4 w-4 shrink-0" />
-                                <span>Due: {task.due}</span>
-                              </span>
-                              <span className="inline-flex items-center gap-1.5 text-[#374151]">
-                                <User className="h-4 w-4 shrink-0 text-[#6B7280]" />
-                                <span>Owner: {task.owner}</span>
-                              </span>
-                            </div>
-
-                            {/* Clear labeled controls */}
-                            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E5E7EB]/80 pt-2.5">
-                              <div className="flex items-center gap-2">
-                                <label
-                                  htmlFor={`task-status-${task.id}`}
-                                  className="text-[12px] font-medium text-[#4B5563]"
-                                >
-                                  Status:
-                                </label>
-                                <select
-                                  id={`task-status-${task.id}`}
-                                  value={task.status}
-                                  disabled={mutating}
-                                  onChange={(e) =>
-                                    void handleInlineTaskStatus(
-                                      task.id,
-                                      e.target.value as TaskItem['status']
-                                    )
-                                  }
-                                  className={`h-8 rounded-[6px] border pl-2.5 text-[13px] font-medium focus:outline-none ${taskSelectClasses(task.status)}`}
-                                >
-                                  {TASK_STATUS_OPTIONS.map((opt) => (
-                                    <option
-                                      key={opt}
-                                      value={opt}
-                                      className="bg-white text-[#111827]"
-                                    >
-                                      {opt}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-
-                              <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => openEditTaskModal(task)}
-                                  className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-[#D1D5DB] bg-white px-2.5 text-[12px] font-medium text-[#374151] hover:bg-[#F3F4F6] hover:text-[#111827]"
-                                >
-                                  <Pencil className="h-3.5 w-3.5" />
-                                  Edit
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={mutating}
-                                  onClick={() => void handleDeleteTask(task)}
-                                  className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-[#E5E7EB] bg-white px-2.5 text-[12px] font-medium text-[#B91C1C] hover:border-[#FECACA] hover:bg-[#FEF2F2] disabled:opacity-50"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                  Delete
-                                </button>
-                              </div>
-                            </div>
+                          <div className="flex items-center gap-2 text-[12px] font-medium">
+                            <button
+                              type="button"
+                              onClick={() => openEditTaskModal(task)}
+                              className="inline-flex h-7 items-center gap-1 rounded-[5px] px-2 text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827]"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={mutating}
+                              onClick={() => void handleDeleteTask(task)}
+                              className="inline-flex h-7 items-center gap-1 rounded-[5px] px-2 text-[#B91C1C] hover:bg-[#FEF2F2] disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Delete
+                            </button>
                           </div>
                         </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </div>
 
           {/* Pending approvals */}
           <div
             id="pending-approvals"
-            className="scroll-mt-20 overflow-hidden rounded-[6px] border border-[#E5E7EB] bg-white xl:col-span-5"
+            className="flex scroll-mt-20 flex-col overflow-hidden rounded-[6px] border border-[#E5E7EB] bg-white"
           >
-            <div className="space-y-3 border-b border-[#E5E7EB] px-5 py-4">
+            <div className="flex flex-col justify-between gap-2.5 border-b border-[#E5E7EB] px-4 py-3 xl:min-h-[92px]">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-baseline gap-2.5">
-                  <h2 className="text-[16px] font-semibold text-[#111827]">Pending approvals</h2>
-                  <span className="text-[13px] font-medium text-[#4B5563] tabular-nums">
-                    {approvalMetrics.pendingCount} waiting
+                <div className="flex items-center gap-2">
+                  <h2 className="text-[14px] font-semibold text-[#111827]">Pending approvals</h2>
+                  <span className="text-[12px] text-[#6B7280] tabular-nums">
+                    {approvalMetrics.pendingCount} pending
                   </span>
                 </div>
                 <div
-                  className="inline-flex rounded-[6px] border border-[#D1D5DB] bg-[#F3F4F6] p-0.5 text-[13px]"
+                  className="inline-flex rounded-[6px] border border-[#E5E7EB] bg-[#F7F8FA] p-0.5 text-[12px]"
                   role="tablist"
                   aria-label="Filter approvals"
                 >
@@ -1375,10 +1370,10 @@ export function DashboardPage() {
                     role="tab"
                     aria-selected={approvalFilter === 'pending'}
                     onClick={() => setApprovalFilter('pending')}
-                    className={`rounded-[5px] px-2.5 py-1.5 font-medium transition-colors tabular-nums ${
+                    className={`rounded-[4px] px-2 py-1 font-medium transition-colors tabular-nums ${
                       approvalFilter === 'pending'
                         ? 'bg-white text-[#111827] shadow-xs'
-                        : 'text-[#4B5563] hover:text-[#111827]'
+                        : 'text-[#6B7280] hover:text-[#111827]'
                     }`}
                   >
                     Pending ({approvalMetrics.pendingCount})
@@ -1388,10 +1383,10 @@ export function DashboardPage() {
                     role="tab"
                     aria-selected={approvalFilter === 'all'}
                     onClick={() => setApprovalFilter('all')}
-                    className={`rounded-[5px] px-2.5 py-1.5 font-medium transition-colors tabular-nums ${
+                    className={`rounded-[4px] px-2 py-1 font-medium transition-colors tabular-nums ${
                       approvalFilter === 'all'
                         ? 'bg-white text-[#111827] shadow-xs'
-                        : 'text-[#4B5563] hover:text-[#111827]'
+                        : 'text-[#6B7280] hover:text-[#111827]'
                     }`}
                   >
                     All ({state.approvals.length})
@@ -1399,9 +1394,9 @@ export function DashboardPage() {
                 </div>
               </div>
 
-              {approvalMetrics.readyItems.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[#DBEAFE] bg-[#EFF6FF] px-3 py-2 text-[13px]">
-                  <span className="font-medium text-[#1E3A8A]">
+              {approvalMetrics.readyItems.length > 0 ? (
+                <div className="flex h-8 items-center justify-between gap-2 rounded-[6px] border border-[#DBEAFE] bg-[#EFF6FF] px-2.5 text-[12px]">
+                  <span className="truncate font-medium text-[#1E3A8A]">
                     {approvalMetrics.readyItems.length}{' '}
                     {approvalMetrics.readyItems.length === 1 ? 'item is' : 'items are'} ready to
                     approve
@@ -1410,28 +1405,36 @@ export function DashboardPage() {
                     type="button"
                     disabled={mutating}
                     onClick={() => void handleApproveReadyAll()}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-[6px] bg-[#1F4FD8] px-3 text-[12px] font-semibold text-white hover:bg-[#1A42B8] disabled:opacity-60"
+                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[4px] bg-[#1F4FD8] px-2 text-[11px] font-semibold text-white hover:bg-[#1A42B8] disabled:opacity-60"
                   >
-                    <Check className="h-3.5 w-3.5" />
+                    <Check className="h-3 w-3" />
                     Approve ready
                   </button>
+                </div>
+              ) : (
+                <div className="flex h-8 items-center rounded-[6px] border border-[#E5E7EB] bg-[#F7F8FA] px-2.5 text-[12px] text-[#4B5563] tabular-nums">
+                  {approvalMetrics.overdueCount > 0
+                    ? `${approvalMetrics.overdueCount} overdue · review items below`
+                    : approvalMetrics.pendingCount > 0
+                      ? `${approvalMetrics.pendingCount} awaiting your decision`
+                      : 'All approvals are up to date'}
                 </div>
               )}
             </div>
 
             {/* Inline Undo Bar on Approval */}
             {lastApprovedItem && (
-              <div className="flex items-center justify-between gap-2 border-b border-[#E5E7EB] bg-[#F0FDF4] px-5 py-2.5 text-[13px]">
+              <div className="flex items-center justify-between gap-2 border-b border-[#E5E7EB] bg-[#F0FDF4] px-4 py-2 text-[12px]">
                 <span className="truncate text-[#166534]">
                   Approved <span className="font-semibold">{lastApprovedItem.title}</span>
                 </span>
-                <div className="flex shrink-0 items-center gap-3">
+                <div className="flex shrink-0 items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => void handleUndoApprove()}
                     className="inline-flex items-center gap-1 font-semibold text-[#1F4FD8] hover:underline"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" />
+                    <RotateCcw className="h-3 w-3" />
                     Undo
                   </button>
                   <button
@@ -1440,107 +1443,96 @@ export function DashboardPage() {
                     aria-label="Dismiss approval notice"
                     className="text-[#4B5563] hover:text-[#111827]"
                   >
-                    <X className="h-4 w-4" />
+                    <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
             )}
 
-            <div className="p-4">
-              {opsLoading ? (
-                <div className="py-10 text-center text-[13px] text-[#6B7280]">
-                  Loading approvals…
-                </div>
-              ) : opsError ? (
-                <div className="rounded-[6px] border border-[#FECACA] bg-[#FEF2F2] p-4 text-[13px] text-[#B91C1C]">
-                  {opsError}
-                </div>
-              ) : approvalMetrics.list.length === 0 ? (
-                <div className="flex flex-col items-center justify-center rounded-[6px] border border-dashed border-[#D1D5DB] px-4 py-10 text-center">
-                  <CheckCircle2 className="h-7 w-7 text-[#16A34A]" />
-                  <p className="mt-2 text-[14px] font-medium text-[#111827]">
-                    All approvals are clear
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setApprovalFilter('all')}
-                    className="mt-2 text-[13px] font-medium text-[#1F4FD8] hover:underline"
-                  >
-                    View approved history
-                  </button>
-                </div>
-              ) : (
-                <ul className="space-y-3">
-                  {approvalMetrics.list.map((item) => (
-                    <li
-                      key={item.id}
-                      className={`rounded-[6px] border border-[#E5E7EB] p-4 transition-colors ${approvalStripeClasses(item.status)}`}
-                    >
-                      <div className="space-y-2.5">
-                        {/* Title & Status */}
-                        <div className="flex items-start justify-between gap-2.5">
-                          <button
-                            type="button"
-                            onClick={() => setReviewApprovalId(item.id)}
-                            className="text-left text-[15px] font-semibold leading-6 text-[#111827] hover:text-[#1F4FD8] hover:underline"
-                          >
-                            {item.title}
-                          </button>
-                          <StatusBadge label={item.status} tone={approvalTone(item.status)} />
-                        </div>
+            {opsLoading ? (
+              <div className="flex-1 py-10 text-center text-[13px] text-[#6B7280]">
+                Loading approvals…
+              </div>
+            ) : opsError ? (
+              <div className="m-4 rounded-[6px] border border-[#FECACA] bg-[#FEF2F2] p-4 text-[13px] text-[#B91C1C]">
+                {opsError}
+              </div>
+            ) : approvalMetrics.list.length === 0 ? (
+              <div className="flex flex-1 flex-col items-center justify-center px-4 py-10 text-center">
+                <CheckCircle2 className="h-6 w-6 text-[#16A34A]" />
+                <p className="mt-2 text-[13px] font-medium text-[#111827]">
+                  All approvals are clear
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setApprovalFilter('all')}
+                  className="mt-1.5 text-[12px] font-medium text-[#1F4FD8] hover:underline"
+                >
+                  View approved history
+                </button>
+              </div>
+            ) : (
+              <ul className="flex-1 divide-y divide-[#E5E7EB]">
+                {approvalMetrics.list.map((item) => (
+                  <li key={item.id} className="space-y-1.5 px-4 py-3 transition-colors hover:bg-[#F7F8FA]">
+                    <div className="flex items-start justify-between gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setReviewApprovalId(item.id)}
+                        className="text-left text-[13px] font-semibold leading-5 text-[#111827] hover:text-[#1F4FD8] hover:underline"
+                      >
+                        {item.title}
+                      </button>
+                      <StatusBadge label={item.status} tone={approvalTone(item.status)} />
+                    </div>
 
-                        {/* Clear labeled metadata */}
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
-                          <span className="inline-flex items-center gap-1.5 text-[#374151]">
-                            <User className="h-4 w-4 shrink-0 text-[#6B7280]" />
-                            <span>From: {item.requester}</span>
-                          </span>
-                          <span className="inline-flex items-center gap-1.5 font-semibold text-[#111827] tabular-nums">
-                            <Wallet className="h-4 w-4 shrink-0 text-[#6B7280]" />
-                            <span>{item.amountOrType}</span>
-                          </span>
-                        </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]">
+                      <span className="inline-flex items-center gap-1 text-[#4B5563]">
+                        <User className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" />
+                        {item.requester}
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-medium text-[#111827] tabular-nums">
+                        <Wallet className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" />
+                        {item.amountOrType}
+                      </span>
+                    </div>
 
-                        {/* Short plain preview of what is being approved */}
-                        <p className="text-[13px] leading-5 text-[#4B5563]">{item.notes}</p>
+                    <p className="text-[12px] leading-5 text-[#6B7280]">{item.notes}</p>
 
-                        {/* Clear, comfortable action buttons */}
-                        <div className="flex flex-wrap items-center gap-2 border-t border-[#E5E7EB]/80 pt-2.5">
-                          {item.status !== 'Approved' ? (
-                            <button
-                              type="button"
-                              disabled={mutating}
-                              onClick={() => void handleApproveItem(item)}
-                              className="inline-flex h-9 items-center gap-1.5 rounded-[6px] bg-[#1F4FD8] px-3.5 text-[13px] font-semibold text-white hover:bg-[#1A42B8] disabled:opacity-60"
-                            >
-                              <Check className="h-4 w-4" />
-                              Approve
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={mutating}
-                              onClick={() => void handleUpdateApprovalStatus(item.id, 'Waiting')}
-                              className="inline-flex h-9 items-center gap-1.5 rounded-[6px] border border-[#D1D5DB] bg-white px-3 text-[13px] font-medium text-[#374151] hover:bg-[#F3F4F6] hover:text-[#111827] disabled:opacity-60"
-                            >
-                              <RotateCcw className="h-3.5 w-3.5" />
-                              Undo approval
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setReviewApprovalId(item.id)}
-                            className="inline-flex h-9 items-center rounded-[6px] border border-[#D1D5DB] bg-white px-3 text-[13px] font-medium text-[#374151] hover:bg-[#F3F4F6] hover:text-[#111827]"
-                          >
-                            Details &amp; status
-                          </button>
-                        </div>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[12px] font-medium">
+                      {item.status !== 'Approved' ? (
+                        <button
+                          type="button"
+                          disabled={mutating}
+                          onClick={() => void handleApproveItem(item)}
+                          className="inline-flex h-7 items-center gap-1 rounded-[5px] bg-[#1F4FD8] px-2.5 text-white hover:bg-[#1A42B8] disabled:opacity-60"
+                        >
+                          <Check className="h-3 w-3" />
+                          Approve
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={mutating}
+                          onClick={() => void handleUpdateApprovalStatus(item.id, 'Waiting')}
+                          className="inline-flex h-7 items-center gap-1 rounded-[5px] border border-[#E5E7EB] bg-white px-2.5 text-[#374151] hover:bg-[#F3F4F6] disabled:opacity-60"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          Undo
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setReviewApprovalId(item.id)}
+                        className="inline-flex h-7 items-center rounded-[5px] border border-[#E5E7EB] bg-white px-2.5 text-[#374151] hover:bg-[#F3F4F6]"
+                      >
+                        Details
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         </section>
 
