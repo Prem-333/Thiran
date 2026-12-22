@@ -4,8 +4,10 @@ import type {
   BlueprintVenue,
   BudgetLineItem,
   BudgetPlanId,
+  EquipmentBooking,
   FestDetails,
   FestState,
+  IncidentReport,
   PriorityItem,
   RiskItem,
   RiskStatus,
@@ -16,6 +18,7 @@ import type {
   VenueStatus,
   VolunteerShift,
 } from '../types/fest';
+import type { AgentCaseId } from '../agent/scenarios';
 
 const STORAGE_KEY = 'festpilot_state_v1';
 
@@ -79,6 +82,20 @@ interface FestContextValue {
   // Volunteer mobile
   markCannotAttend: (shiftId: string, reason: string) => void;
   reinstateVolunteerShift: (shiftId: string) => void;
+
+  // Agent loop & history & equipment & sponsors & incidents
+  applyAgentCase: (
+    caseId: AgentCaseId,
+    whyNote: string,
+    overrides?: { vendorName?: string; vendorQuote?: number; coverCost?: number }
+  ) => void;
+  undoHistoryEntry: (entryId: string) => void;
+  addEquipmentBooking: (booking: Omit<EquipmentBooking, 'id'>) => void;
+  deleteEquipmentBooking: (id: string) => void;
+  updateSponsorReceived: (id: string, received: number) => void;
+  markSponsorWithdrawn: (id: string) => void;
+  reportIncident: (incident: Omit<IncidentReport, 'id' | 'reportedAt' | 'status'>) => void;
+  resolveIncident: (id: string) => void;
 
   // Reset
   resetAllData: () => void;
@@ -459,6 +476,230 @@ export function FestProvider({ children }: { children: ReactNode }) {
         ),
       }));
       showToast('Shift confirmed again.', 'green');
+    },
+
+    applyAgentCase: (caseId, whyNote, overrides) => {
+      setState((prev) => {
+        const snapshot = JSON.stringify({ ...prev, changeHistory: [] });
+        const timestamp = new Date().toLocaleTimeString('en-US', {
+          hour: 'numeric',
+          minute: '2-digit',
+        });
+
+        let next = { ...prev };
+        let what = '';
+
+        if (caseId === 'sponsor-withdraws') {
+          what = 'Switched budget to Save Money (₹6,00,000)';
+          next = {
+            ...next,
+            activePlan: 'save',
+            whatIfDecision: 'accepted',
+            festDetails: { ...next.festDetails, totalBudget: 600000 },
+            sponsors: next.sponsors.map((s) =>
+              s.id === 'spn2' ? { ...s, status: 'Withdrawn' } : s
+            ),
+            vendors: next.vendors.map((v) =>
+              v.id === 'v6'
+                ? { ...v, quote: 160000 }
+                : v.id === 'v1'
+                ? { ...v, quote: 120000 }
+                : v.id === 'v2'
+                ? { ...v, quote: 70000 }
+                : v.id === 'v5'
+                ? { ...v, quote: 30000 }
+                : v.id === 'v4'
+                ? { ...v, quote: 60000 }
+                : v
+            ),
+          };
+        } else if (caseId === 'vendor-cancels') {
+          const stageAmt =
+            next.budgetItems.find((b) => b.id === 'stage')?.amounts[next.activePlan] ?? 160000;
+          const chosenName = overrides?.vendorName || 'SoundWave Events';
+          const chosenQuote = overrides?.vendorQuote ?? 178000;
+          const extra = Math.max(0, chosenQuote - stageAmt);
+          const reserveAmt =
+            next.budgetItems.find((b) => b.id === 'reserve')?.amounts[next.activePlan] ?? 0;
+          if (extra > reserveAmt) {
+            return prev;
+          }
+          what = `Booked backup ${chosenName} (₹${chosenQuote.toLocaleString('en-IN')}; ₹${extra.toLocaleString('en-IN')} from Reserve)`;
+          next = {
+            ...next,
+            vendors: next.vendors.map((v) =>
+              v.id === 'v1'
+                ? {
+                    ...v,
+                    name: chosenName,
+                    quote: chosenQuote,
+                    status: 'Confirmed',
+                    phone: v.backupPhone,
+                    contactPerson: `${chosenName} Dispatch`,
+                  }
+                : v
+            ),
+            budgetItems: next.budgetItems.map((b) => {
+              if (b.id === 'stage') {
+                return {
+                  ...b,
+                  amounts: { ...b.amounts, [next.activePlan]: b.amounts[next.activePlan] + extra },
+                };
+              }
+              if (b.id === 'reserve') {
+                return {
+                  ...b,
+                  amounts: {
+                    ...b.amounts,
+                    [next.activePlan]: Math.max(0, b.amounts[next.activePlan] - extra),
+                  },
+                };
+              }
+              return b;
+            }),
+          };
+        } else if (caseId === 'rain-forecast') {
+          const coverCost = overrides?.coverCost ?? 25000;
+          const reserveAmt =
+            next.budgetItems.find((b) => b.id === 'reserve')?.amounts[next.activePlan] ?? 0;
+          if (coverCost > reserveAmt) {
+            return prev;
+          }
+          what = `Approved Main Ground waterproof covers (₹${coverCost.toLocaleString('en-IN')} from Reserve)`;
+          next = {
+            ...next,
+            budgetItems: next.budgetItems.map((b) => {
+              if (b.id === 'logistics') {
+                return {
+                  ...b,
+                  amounts: {
+                    ...b.amounts,
+                    [next.activePlan]: b.amounts[next.activePlan] + coverCost,
+                  },
+                };
+              }
+              if (b.id === 'reserve') {
+                return {
+                  ...b,
+                  amounts: {
+                    ...b.amounts,
+                    [next.activePlan]: Math.max(0, b.amounts[next.activePlan] - coverCost),
+                  },
+                };
+              }
+              return b;
+            }),
+            mapVenues: next.mapVenues.map((mv) =>
+              mv.id === 'main-ground'
+                ? {
+                    ...mv,
+                    nextEvent: 'Opening concert (waterproof stage covers confirmed)',
+                  }
+                : mv
+            ),
+            risks: next.risks.map((r) => (r.id === 'r5' ? { ...r, status: 'Mitigated' } : r)),
+          };
+        }
+
+        return {
+          ...next,
+          changeHistory: [
+            {
+              id: `ch-${Date.now()}`,
+              timestamp,
+              who: prev.userName,
+              what,
+              why: whyNote,
+              snapshot,
+            },
+            ...prev.changeHistory,
+          ],
+        };
+      });
+      showToast('Plan updated and logged to change history.', 'green');
+    },
+
+    undoHistoryEntry: (entryId) => {
+      setState((prev) => {
+        const entry = prev.changeHistory.find((e) => e.id === entryId);
+        if (!entry) return prev;
+        try {
+          const restored = JSON.parse(entry.snapshot) as FestState;
+          return {
+            ...restored,
+            changeHistory: prev.changeHistory.filter((e) => e.id !== entryId),
+          };
+        } catch {
+          return prev;
+        }
+      });
+      showToast('Change undone. Previous state restored.', 'amber');
+    },
+
+    addEquipmentBooking: (booking) => {
+      setState((prev) => ({
+        ...prev,
+        equipmentBookings: [...prev.equipmentBookings, { ...booking, id: `eq-${Date.now()}` }],
+      }));
+      showToast('Equipment booking added.', 'green');
+    },
+
+    deleteEquipmentBooking: (id) => {
+      setState((prev) => ({
+        ...prev,
+        equipmentBookings: prev.equipmentBookings.filter((e) => e.id !== id),
+      }));
+      showToast('Equipment booking removed.', 'neutral');
+    },
+
+    updateSponsorReceived: (id, received) => {
+      setState((prev) => ({
+        ...prev,
+        sponsors: prev.sponsors.map((s) => {
+          if (s.id !== id) return s;
+          const clean = Math.max(0, received);
+          const status =
+            clean >= s.promised ? 'Received' : clean > 0 ? 'Partial' : 'Promised';
+          return { ...s, received: clean, status };
+        }),
+      }));
+      showToast('Sponsor receipt updated.', 'green');
+    },
+
+    markSponsorWithdrawn: (id) => {
+      setState((prev) => ({
+        ...prev,
+        sponsors: prev.sponsors.map((s) =>
+          s.id === id ? { ...s, status: 'Withdrawn' } : s
+        ),
+      }));
+      showToast('Sponsor marked withdrawn. Check Re-plan & Watch.', 'red');
+    },
+
+    reportIncident: (incident) => {
+      setState((prev) => ({
+        ...prev,
+        incidents: [
+          {
+            ...incident,
+            id: `inc-${Date.now()}`,
+            reportedAt: nowTimeLabel(),
+            status: 'Open',
+          },
+          ...prev.incidents,
+        ],
+      }));
+      showToast('Problem reported to Admin Watch.', 'amber');
+    },
+
+    resolveIncident: (id) => {
+      setState((prev) => ({
+        ...prev,
+        incidents: prev.incidents.map((i) =>
+          i.id === id ? { ...i, status: 'Resolved' } : i
+        ),
+      }));
+      showToast('Incident marked resolved.', 'green');
     },
 
     resetAllData: () => {

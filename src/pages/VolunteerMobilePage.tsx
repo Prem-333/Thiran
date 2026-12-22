@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Clock, MapPin, Phone } from 'lucide-react';
+import { AlertTriangle, Clock, MapPin, Phone } from 'lucide-react';
 import { Modal } from '../components/Modal';
 import { StatusBadge } from '../components/StatusBadge';
 import { useFest } from '../state/FestContext';
+import type { IncidentReport } from '../types/fest';
 
 const REASONS = [
   'Class or exam clash',
@@ -11,10 +12,21 @@ const REASONS = [
   'Personal emergency',
 ];
 
+const INCIDENT_CATEGORIES: IncidentReport['category'][] = [
+  'Power issue',
+  'Crowd queue',
+  'Medical help',
+  'Missing gear',
+];
+
 export function VolunteerMobilePage() {
-  const { state, markCannotAttend, reinstateVolunteerShift } = useFest();
+  const { state, markCannotAttend, reinstateVolunteerShift, reportIncident } = useFest();
   const [modalOpen, setModalOpen] = useState(false);
   const [reason, setReason] = useState(REASONS[0]);
+  const [incidentOpen, setIncidentOpen] = useState(false);
+  const [incidentCategory, setIncidentCategory] = useState<IncidentReport['category']>('Crowd queue');
+  const [incidentVenue, setIncidentVenue] = useState('Gate 1 (Main Entry)');
+  const [incidentNote, setIncidentNote] = useState('');
 
   const nextShift = state.volunteerMobileShifts[0];
   const laterShifts = state.volunteerMobileShifts.slice(1);
@@ -175,11 +187,123 @@ export function VolunteerMobilePage() {
             </ul>
           </section>
 
+          {/* Live Incident Reporting */}
+          <section className="rounded-[6px] border border-[#E5E7EB] bg-white p-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-[14px] font-semibold text-[#111827]">Live incident</h2>
+                <p className="mt-0.5 text-[12px] text-[#6B7280]">
+                  Send an issue directly to the Admin Watch feed.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIncidentOpen(true)}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[6px] border border-[#D1D5DB] bg-white px-3 text-[13px] font-medium text-[#111827] hover:bg-[#F3F4F6]"
+              >
+                <AlertTriangle className="h-3.5 w-3.5 text-[#92400E]" strokeWidth={1.75} />
+                <span>Report issue</span>
+              </button>
+            </div>
+          </section>
+
           <p className="pb-4 pt-1 text-center text-[12px] text-[#6B7280]">
             Report to Gate 1 at 12:45 PM for badge check.
           </p>
         </main>
       </div>
+
+      {/* Report Incident Modal */}
+      <Modal
+        open={incidentOpen}
+        title="Report live incident"
+        onClose={() => setIncidentOpen(false)}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setIncidentOpen(false)}
+              className="h-9 rounded-[6px] border border-[#D1D5DB] bg-white px-4 text-[13px] font-medium text-[#111827]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="report-incident-form"
+              className="h-9 rounded-[6px] bg-[#1F4FD8] px-4 text-[13px] font-medium text-white hover:bg-[#1A42B8]"
+            >
+              Send alert
+            </button>
+          </>
+        }
+      >
+        <form
+          id="report-incident-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!incidentNote.trim()) return;
+            reportIncident({
+              reporter: 'Siddharth Rao',
+              venue: incidentVenue,
+              category: incidentCategory,
+              note: incidentNote.trim(),
+            });
+            setIncidentNote('');
+            setIncidentOpen(false);
+          }}
+          className="space-y-3"
+        >
+          <div>
+            <label htmlFor="inc-cat" className="block text-[13px] font-medium text-[#111827]">
+              Issue type
+            </label>
+            <select
+              id="inc-cat"
+              value={incidentCategory}
+              onChange={(e) => setIncidentCategory(e.target.value as IncidentReport['category'])}
+              className="mt-1 h-9 w-full rounded-[6px] border border-[#D1D5DB] bg-white px-3 text-[13px]"
+            >
+              {INCIDENT_CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="inc-venue" className="block text-[13px] font-medium text-[#111827]">
+              Location
+            </label>
+            <select
+              id="inc-venue"
+              value={incidentVenue}
+              onChange={(e) => setIncidentVenue(e.target.value)}
+              className="mt-1 h-9 w-full rounded-[6px] border border-[#D1D5DB] bg-white px-3 text-[13px]"
+            >
+              <option value="Gate 1 (Main Entry)">Gate 1 (Main Entry)</option>
+              <option value="Main Ground">Main Ground</option>
+              <option value="Auditorium">Auditorium</option>
+              <option value="Food Court Lawn">Food Court Lawn</option>
+              <option value="Amphitheatre">Amphitheatre</option>
+              <option value="Seminar Hall A">Seminar Hall A</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="inc-note" className="block text-[13px] font-medium text-[#111827]">
+              What happened
+            </label>
+            <textarea
+              id="inc-note"
+              required
+              rows={3}
+              placeholder="e.g. Gate 1 scanner queue backed up past 15 mins..."
+              value={incidentNote}
+              onChange={(e) => setIncidentNote(e.target.value)}
+              className="mt-1 w-full rounded-[6px] border border-[#D1D5DB] p-2.5 text-[13px]"
+            />
+          </div>
+        </form>
+      </Modal>
 
       {/* Confirm Cannot Attend Modal */}
       <Modal

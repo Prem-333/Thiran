@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Info } from 'lucide-react';
 import { AppShell } from '../components/AppShell';
 import { Modal } from '../components/Modal';
@@ -28,7 +29,15 @@ function statusTone(status: BudgetStatus) {
 }
 
 export function BudgetPage() {
-  const { state, setActivePlan, addBudgetItem, updateBudgetPaid, showToast } = useFest();
+  const {
+    state,
+    setActivePlan,
+    addBudgetItem,
+    updateBudgetPaid,
+    markSponsorWithdrawn,
+    showToast,
+  } = useFest();
+  const navigate = useNavigate();
 
   const [priorityFilter, setPriorityFilter] = useState<'all' | PriorityKind>('all');
   const [addOpen, setAddOpen] = useState(false);
@@ -307,6 +316,82 @@ export function BudgetPage() {
             Switching plans adjusts category caps without deleting paid records.
           </p>
         </div>
+
+        {/* Sponsor Tracker: Promised vs Received */}
+        <section className="overflow-hidden rounded-[6px] border border-[#E5E7EB] bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E7EB] px-4 py-3">
+            <h2 className="text-[14px] font-semibold text-[#111827]">
+              Sponsor tracker (Promised vs Received)
+            </h2>
+            <span className="text-[12px] text-[#6B7280] tabular-nums">
+              {formatINR(state.sponsors.reduce((s, x) => s + x.received, 0))} received of{' '}
+              {formatINR(
+                state.sponsors
+                  .filter((x) => x.status !== 'Withdrawn')
+                  .reduce((s, x) => s + x.promised, 0)
+              )}{' '}
+              promised
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-[13px]">
+              <thead>
+                <tr className="border-b border-[#E5E7EB] bg-[#F7F8FA] text-[12px] font-medium text-[#4B5563]">
+                  <th className="px-4 py-2.5">Sponsor</th>
+                  <th className="px-3 py-2.5">Tier</th>
+                  <th className="px-3 py-2.5 text-right">Promised</th>
+                  <th className="px-3 py-2.5 text-right">Received</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">Due date</th>
+                  <th className="px-3 py-2.5">Status</th>
+                  <th className="px-4 py-2.5 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E7EB]">
+                {state.sponsors.map((sp) => (
+                  <tr key={sp.id} className="hover:bg-[#F7F8FA]">
+                    <td className="px-4 py-3 font-semibold text-[#111827]">{sp.name}</td>
+                    <td className="px-3 py-3 text-[#4B5563]">{sp.tier}</td>
+                    <td className="px-3 py-3 text-right tabular-nums text-[#111827]">
+                      {formatINR(sp.promised)}
+                    </td>
+                    <td className="px-3 py-3 text-right tabular-nums text-[#111827]">
+                      {formatINR(sp.received)}
+                    </td>
+                    <td className="px-3 py-3 whitespace-nowrap text-[#4B5563] tabular-nums">
+                      {sp.dueDate}
+                    </td>
+                    <td className="px-3 py-3">
+                      <StatusBadge
+                        label={sp.status}
+                        tone={
+                          sp.status === 'Received'
+                            ? 'green'
+                            : sp.status === 'Withdrawn'
+                            ? 'red'
+                            : 'amber'
+                        }
+                      />
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {sp.status !== 'Withdrawn' && sp.received < sp.promised && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            markSponsorWithdrawn(sp.id);
+                            navigate('/agent');
+                          }}
+                          className="text-[12px] font-medium text-[#B91C1C] hover:underline"
+                        >
+                          Report withdrawal
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
       </div>
 
       {/* Add Line Item Modal */}

@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { Toast } from './components/Toast';
+import { AgentLoopPage } from './pages/AgentLoopPage';
 import { BudgetPage } from './pages/BudgetPage';
 import { CampusBlueprintPage } from './pages/CampusBlueprintPage';
 import { CampusMapPage } from './pages/CampusMapPage';
@@ -32,6 +33,7 @@ export default function App() {
         <Route path="/volunteers" element={<VolunteersPage />} />
         <Route path="/risks" element={<RisksPage />} />
         <Route path="/what-if" element={<WhatIfPage />} />
+        <Route path="/agent" element={<AgentLoopPage />} />
 
         <Route path="/volunteer" element={<VolunteerMobilePage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

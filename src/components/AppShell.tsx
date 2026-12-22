@@ -6,6 +6,7 @@ import {
   FlaskConical,
   LayoutGrid,
   Map,
+  RefreshCw,
   Settings,
   Smartphone,
   Store,
@@ -32,6 +33,7 @@ const NAV_ITEMS = [
   { to: '/volunteers', label: 'Volunteers', icon: Users },
   { to: '/risks', label: 'Risks', icon: AlertTriangle },
   { to: '/what-if', label: 'What if', icon: FlaskConical },
+  { to: '/agent', label: 'Re-plan', icon: RefreshCw },
 ];
 
 export function AppShell({ title, headerRight, children, fullBleed = false }: AppShellProps) {

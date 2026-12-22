@@ -26,10 +26,10 @@ export interface BlueprintVenue {
   capacity: number;
   exits: number;
   powerPoints: number;
-  x: number; // % of canvas width
-  y: number; // % of canvas height
-  w: number; // % of canvas width
-  h: number; // % of canvas height
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 export interface PriorityItem {
@@ -62,7 +62,7 @@ export interface BudgetLineItem {
   priority: PriorityKind;
   amounts: Record<BudgetPlanId, number>;
   paid: number;
-  dueDate: string; // display text or '—'
+  dueDate: string;
   note?: string;
 }
 
@@ -91,8 +91,8 @@ export interface ScheduleSlot {
   venueId: string;
   title: string;
   kind: 'event' | 'setup';
-  startHour: number; // 9..20 (9 AM = 9, 9 PM = 21)
-  endHour: number; // 10..21
+  startHour: number;
+  endHour: number;
   clash?: boolean;
   clashReason?: string;
 }
@@ -149,8 +149,8 @@ export type RiskStatus = 'Open' | 'Watch' | 'Mitigated';
 export interface RiskItem {
   id: string;
   title: string;
-  likelihood: number; // 1..5
-  impact: number; // 1..5
+  likelihood: number;
+  impact: number;
   owner: string;
   warningSign: string;
   actionPlan: string;
@@ -187,6 +187,47 @@ export interface VolunteerMobileShift {
   cannotAttendReason?: string;
 }
 
+export interface EquipmentBooking {
+  id: string;
+  equipmentName: string;
+  venue: string;
+  day: ScheduleDay;
+  startHour: number;
+  endHour: number;
+  owner: string;
+}
+
+export interface ChangeHistoryEntry {
+  id: string;
+  timestamp: string;
+  who: string;
+  what: string;
+  why: string;
+  snapshot: string; // JSON snapshot of FestState before change (excluding history)
+}
+
+export type SponsorStatus = 'Received' | 'Partial' | 'Promised' | 'Withdrawn';
+
+export interface SponsorItem {
+  id: string;
+  name: string;
+  tier: string;
+  promised: number;
+  received: number;
+  dueDate: string;
+  status: SponsorStatus;
+}
+
+export interface IncidentReport {
+  id: string;
+  reporter: string;
+  venue: string;
+  category: 'Power issue' | 'Crowd queue' | 'Medical help' | 'Missing gear';
+  note: string;
+  reportedAt: string;
+  status: 'Open' | 'Resolved';
+}
+
 export interface FestState {
   isAuthenticated: boolean;
   userEmail: string;
@@ -211,4 +252,8 @@ export interface FestState {
   whatIfDecision: 'pending' | 'accepted' | 'rejected';
   activeScenarioId: string;
   volunteerMobileShifts: VolunteerMobileShift[];
+  equipmentBookings: EquipmentBooking[];
+  changeHistory: ChangeHistoryEntry[];
+  sponsors: SponsorItem[];
+  incidents: IncidentReport[];
 }
