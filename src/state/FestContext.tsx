@@ -20,9 +20,16 @@ import type {
   VolunteerShift,
 } from '../types/fest';
 import type { AgentCaseId } from '../agent/scenarios';
-import { processAgentPrompt, type AgentChatMessage } from '../agent/chatEngine';
+import {
+  askGeminiAgent,
+  processAgentPrompt,
+  type AgentChatMessage,
+} from '../agent/chatEngine';
+import type { AgentPlan } from '../agent/planner';
+import { applyDisruptionToState, applyPlanToState } from '../agent/executor';
 
 const STORAGE_KEY = 'festpilot_state_v1';
+const GEMINI_KEY_STORAGE = 'festpilot_gemini_key';
 
 interface FestContextValue {
   state: FestState;
@@ -107,7 +114,13 @@ interface FestContextValue {
   chatOpen: boolean;
   setChatOpen: (open: boolean) => void;
   chatMessages: AgentChatMessage[];
-  sendChatMessage: (prompt: string) => void;
+  chatLoading: boolean;
+  pendingPlan: AgentPlan | null;
+  setPendingPlan: (plan: AgentPlan | null) => void;
+  geminiApiKey: string;
+  setGeminiApiKey: (key: string) => void;
+  executeAgentPlan: (plan: AgentPlan) => { ok: boolean; error?: string };
+  sendChatMessage: (prompt: string) => Promise<void>;
   appendAssistantNote: (text: string) => void;
   clearChat: () => void;
 
@@ -132,15 +145,35 @@ export function FestProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<FestState>(loadState);
   const [toast, setToast] = useState<{ message: string; tone: 'green' | 'amber' | 'red' | 'neutral' } | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
+  const [chatLoading, setChatLoading] = useState(false);
+  const [pendingPlan, setPendingPlan] = useState<AgentPlan | null>(null);
+  const [geminiApiKey, setGeminiApiKeyState] = useState(() => {
+    try {
+      return localStorage.getItem(GEMINI_KEY_STORAGE) || '';
+    } catch {
+      return '';
+    }
+  });
   const [chatMessages, setChatMessages] = useState<AgentChatMessage[]>([
     {
       id: 'welcome',
       role: 'assistant',
       timestamp: '9:48 AM',
       checkedTools: ['Live fest state'],
-      text: 'FestPilot Agent is ready. Ask about deadlines, clashes, equipment, or report a change like "Sound vendor cancelled", "Rain expected", or "Sponsor withdrew 2 lakh".',
+      text: 'FestPilot AI is ready. Ask me to build a plan ("Make a budget plan for 6,50,000"), modify any item ("Schedule Quiz on Day 2 at Auditorium 2 PM to 4 PM"), or handle disruptions ("Sound vendor cancelled").',
     },
   ]);
+
+  const setGeminiApiKey = (key: string) => {
+    const clean = key.trim();
+    setGeminiApiKeyState(clean);
+    try {
+      if (clean) localStorage.setItem(GEMINI_KEY_STORAGE, clean);
+      else localStorage.removeItem(GEMINI_KEY_STORAGE);
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   useEffect(() => {
     try {
@@ -540,138 +573,21 @@ export function FestProvider({ children }: { children: ReactNode }) {
     applyAgentCase: (caseId, whyNote, overrides) => {
       setState((prev) => {
         const snapshot = JSON.stringify({ ...prev, changeHistory: [] });
-        const timestamp = new Date().toLocaleTimeString('en-US', {
-          hour: 'numeric',
-          minute: '2-digit',
-        });
-
-        let next = { ...prev };
-        let what = '';
-
-        if (caseId === 'sponsor-withdraws') {
-          what = 'Switched budget to Save Money (₹6,00,000)';
-          next = {
-            ...next,
-            activePlan: 'save',
-            whatIfDecision: 'accepted',
-            festDetails: { ...next.festDetails, totalBudget: 600000 },
-            sponsors: next.sponsors.map((s) =>
-              s.id === 'spn2' ? { ...s, status: 'Withdrawn' } : s
-            ),
-            vendors: next.vendors.map((v) =>
-              v.id === 'v6'
-                ? { ...v, quote: 160000 }
-                : v.id === 'v1'
-                ? { ...v, quote: 120000 }
-                : v.id === 'v2'
-                ? { ...v, quote: 70000 }
-                : v.id === 'v5'
-                ? { ...v, quote: 30000 }
-                : v.id === 'v4'
-                ? { ...v, quote: 60000 }
-                : v
-            ),
-          };
-        } else if (caseId === 'vendor-cancels') {
-          const stageAmt =
-            next.budgetItems.find((b) => b.id === 'stage')?.amounts[next.activePlan] ?? 160000;
-          const chosenName = overrides?.vendorName || 'SoundWave Events';
-          const chosenQuote = overrides?.vendorQuote ?? 178000;
-          const extra = Math.max(0, chosenQuote - stageAmt);
-          const reserveAmt =
-            next.budgetItems.find((b) => b.id === 'reserve')?.amounts[next.activePlan] ?? 0;
-          if (extra > reserveAmt) {
-            return prev;
-          }
-          what = `Booked backup ${chosenName} (₹${chosenQuote.toLocaleString('en-IN')}; ₹${extra.toLocaleString('en-IN')} from Reserve)`;
-          next = {
-            ...next,
-            vendors: next.vendors.map((v) =>
-              v.id === 'v1'
-                ? {
-                    ...v,
-                    name: chosenName,
-                    quote: chosenQuote,
-                    status: 'Confirmed',
-                    phone: v.backupPhone,
-                    contactPerson: `${chosenName} Dispatch`,
-                  }
-                : v
-            ),
-            budgetItems: next.budgetItems.map((b) => {
-              if (b.id === 'stage') {
-                return {
-                  ...b,
-                  amounts: { ...b.amounts, [next.activePlan]: b.amounts[next.activePlan] + extra },
-                };
-              }
-              if (b.id === 'reserve') {
-                return {
-                  ...b,
-                  amounts: {
-                    ...b.amounts,
-                    [next.activePlan]: Math.max(0, b.amounts[next.activePlan] - extra),
-                  },
-                };
-              }
-              return b;
-            }),
-          };
-        } else if (caseId === 'rain-forecast') {
-          const coverCost = overrides?.coverCost ?? 25000;
-          const reserveAmt =
-            next.budgetItems.find((b) => b.id === 'reserve')?.amounts[next.activePlan] ?? 0;
-          if (coverCost > reserveAmt) {
-            return prev;
-          }
-          what = `Approved Main Ground waterproof covers (₹${coverCost.toLocaleString('en-IN')} from Reserve)`;
-          next = {
-            ...next,
-            budgetItems: next.budgetItems.map((b) => {
-              if (b.id === 'logistics') {
-                return {
-                  ...b,
-                  amounts: {
-                    ...b.amounts,
-                    [next.activePlan]: b.amounts[next.activePlan] + coverCost,
-                  },
-                };
-              }
-              if (b.id === 'reserve') {
-                return {
-                  ...b,
-                  amounts: {
-                    ...b.amounts,
-                    [next.activePlan]: Math.max(0, b.amounts[next.activePlan] - coverCost),
-                  },
-                };
-              }
-              return b;
-            }),
-            mapVenues: next.mapVenues.map((mv) =>
-              mv.id === 'main-ground'
-                ? {
-                    ...mv,
-                    nextEvent: 'Opening concert (waterproof stage covers confirmed)',
-                  }
-                : mv
-            ),
-            risks: next.risks.map((r) => (r.id === 'r5' ? { ...r, status: 'Mitigated' } : r)),
-          };
-        }
-
+        const timestamp = nowTimeLabel();
+        const res = applyDisruptionToState(prev, caseId, overrides);
+        if (!res) return prev;
         return {
-          ...next,
+          ...res.next,
           changeHistory: [
             {
               id: `ch-${Date.now()}`,
               timestamp,
               who: prev.userName,
-              what,
+              what: res.what,
               why: whyNote,
               snapshot,
             },
-            ...prev.changeHistory,
+            ...res.next.changeHistory,
           ],
         };
       });
@@ -770,7 +686,27 @@ export function FestProvider({ children }: { children: ReactNode }) {
     chatOpen,
     setChatOpen,
     chatMessages,
-    sendChatMessage: (prompt) => {
+    chatLoading,
+    pendingPlan,
+    setPendingPlan,
+    geminiApiKey,
+    setGeminiApiKey,
+    executeAgentPlan: (plan) => {
+      let outcome: { ok: boolean; error?: string } = { ok: false };
+      setState((prev) => {
+        const res = applyPlanToState(prev, plan, nowTimeLabel());
+        outcome = { ok: res.ok, error: res.error };
+        return res.ok ? res.state : prev;
+      });
+      if (outcome.ok) {
+        setPendingPlan(null);
+        showToast(`Applied "${plan.title}" and saved Undo snapshot.`, 'green');
+      } else if (outcome.error) {
+        showToast(outcome.error, 'red');
+      }
+      return outcome;
+    },
+    sendChatMessage: async (prompt) => {
       const trimmed = prompt.trim();
       if (!trimmed) return;
       const ts = nowTimeLabel();
@@ -780,14 +716,59 @@ export function FestProvider({ children }: { children: ReactNode }) {
         text: trimmed,
         timestamp: ts,
       };
-      const reply = processAgentPrompt(trimmed, state);
+      setChatMessages((prev) => [...prev, userMsg]);
+
+      const lower = trimmed.toLowerCase();
+      if (
+        pendingPlan &&
+        pendingPlan.passes &&
+        (lower === 'apply' || lower === 'yes' || lower === 'confirm' || lower === 'accept' || lower === 'do it')
+      ) {
+        let outcome: { ok: boolean; error?: string } = { ok: false };
+        setState((prev) => {
+          const res = applyPlanToState(prev, pendingPlan, ts);
+          outcome = { ok: res.ok, error: res.error };
+          return res.ok ? res.state : prev;
+        });
+        const doneText = outcome.ok
+          ? `Applied "${pendingPlan.title}". All views updated and logged to Change history with Undo.`
+          : `Could not apply plan: ${outcome.error}`;
+        if (outcome.ok) {
+          setPendingPlan(null);
+          showToast(`Applied "${pendingPlan.title}".`, 'green');
+        }
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            id: `a-${Date.now() + 1}`,
+            role: 'assistant',
+            timestamp: nowTimeLabel(),
+            text: doneText,
+            checkedTools: outcome.ok ? ['Executed', 'Undo logged'] : ['Blocked'],
+          },
+        ]);
+        return;
+      }
+
+      setChatLoading(true);
+      const reply = geminiApiKey
+        ? await askGeminiAgent(trimmed, state, geminiApiKey, pendingPlan)
+        : processAgentPrompt(trimmed, state, pendingPlan);
+      setChatLoading(false);
+
+      if (reply.plan) {
+        setPendingPlan(reply.plan);
+      } else if (reply.checkedTools?.includes('Cancelled')) {
+        setPendingPlan(null);
+      }
+
       const botMsg: AgentChatMessage = {
         id: `a-${Date.now() + 1}`,
         role: 'assistant',
-        timestamp: ts,
+        timestamp: nowTimeLabel(),
         ...reply,
       };
-      setChatMessages((prev) => [...prev, userMsg, botMsg]);
+      setChatMessages((prev) => [...prev, botMsg]);
     },
     appendAssistantNote: (text) => {
       setChatMessages((prev) => [
