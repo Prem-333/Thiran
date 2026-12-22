@@ -19,6 +19,7 @@ import type {
   VolunteerShift,
 } from '../types/fest';
 import type { AgentCaseId } from '../agent/scenarios';
+import { processAgentPrompt, type AgentChatMessage } from '../agent/chatEngine';
 
 const STORAGE_KEY = 'festpilot_state_v1';
 
@@ -97,6 +98,14 @@ interface FestContextValue {
   reportIncident: (incident: Omit<IncidentReport, 'id' | 'reportedAt' | 'status'>) => void;
   resolveIncident: (id: string) => void;
 
+  // Global AI Chat Drawer
+  chatOpen: boolean;
+  setChatOpen: (open: boolean) => void;
+  chatMessages: AgentChatMessage[];
+  sendChatMessage: (prompt: string) => void;
+  appendAssistantNote: (text: string) => void;
+  clearChat: () => void;
+
   // Reset
   resetAllData: () => void;
 }
@@ -117,6 +126,16 @@ function loadState(): FestState {
 export function FestProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<FestState>(loadState);
   const [toast, setToast] = useState<{ message: string; tone: 'green' | 'amber' | 'red' | 'neutral' } | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatMessages, setChatMessages] = useState<AgentChatMessage[]>([
+    {
+      id: 'welcome',
+      role: 'assistant',
+      timestamp: '9:48 AM',
+      checkedTools: ['Live fest state'],
+      text: 'FestPilot Agent is ready. Ask about deadlines, clashes, equipment, or report a change like "Sound vendor cancelled", "Rain expected", or "Sponsor withdrew 2 lakh".',
+    },
+  ]);
 
   useEffect(() => {
     try {
@@ -706,6 +725,52 @@ export function FestProvider({ children }: { children: ReactNode }) {
       localStorage.removeItem(STORAGE_KEY);
       setState(INITIAL_STATE);
       showToast('Demo data reset.', 'neutral');
+    },
+
+    chatOpen,
+    setChatOpen,
+    chatMessages,
+    sendChatMessage: (prompt) => {
+      const trimmed = prompt.trim();
+      if (!trimmed) return;
+      const ts = nowTimeLabel();
+      const userMsg: AgentChatMessage = {
+        id: `u-${Date.now()}`,
+        role: 'user',
+        text: trimmed,
+        timestamp: ts,
+      };
+      const reply = processAgentPrompt(trimmed, state);
+      const botMsg: AgentChatMessage = {
+        id: `a-${Date.now() + 1}`,
+        role: 'assistant',
+        timestamp: ts,
+        ...reply,
+      };
+      setChatMessages((prev) => [...prev, userMsg, botMsg]);
+    },
+    appendAssistantNote: (text) => {
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          timestamp: nowTimeLabel(),
+          text,
+          checkedTools: ['Updated'],
+        },
+      ]);
+    },
+    clearChat: () => {
+      setChatMessages([
+        {
+          id: 'welcome',
+          role: 'assistant',
+          timestamp: nowTimeLabel(),
+          checkedTools: ['Live fest state'],
+          text: 'Chat cleared. Report a change or ask about Tarang 2027 anytime.',
+        },
+      ]);
     },
   };
 

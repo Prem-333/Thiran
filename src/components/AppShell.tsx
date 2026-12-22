@@ -6,6 +6,7 @@ import {
   FlaskConical,
   LayoutGrid,
   Map,
+  MessageSquare,
   RefreshCw,
   Settings,
   Smartphone,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useFest } from '../state/FestContext';
 import { formatFestDateRange, formatINRPlain } from '../utils/format';
+import { AgentChatDrawer } from './AgentChatDrawer';
 
 interface AppShellProps {
   title: string;
@@ -37,9 +39,15 @@ const NAV_ITEMS = [
 ];
 
 export function AppShell({ title, headerRight, children, fullBleed = false }: AppShellProps) {
-  const { state } = useFest();
+  const { state, chatOpen, setChatOpen } = useFest();
   const location = useLocation();
   const isSetupActive = location.pathname.startsWith('/setup');
+
+  const watchAlertCount =
+    state.vendors.filter((v) => v.status === 'Overdue').length +
+    state.tasks.filter((t) => t.status === 'Overdue').length +
+    state.approvals.filter((a) => a.status === 'Overdue').length +
+    state.incidents.filter((i) => i.status === 'Open').length;
 
   return (
     <div className="flex min-h-screen bg-[#F7F8FA] text-[#111827]">
@@ -140,11 +148,31 @@ export function AppShell({ title, headerRight, children, fullBleed = false }: Ap
           <h1 className="text-[20px] font-semibold leading-7 tracking-[-0.01em] text-[#111827]">
             {title}
           </h1>
-          {headerRight && <div className="flex items-center gap-3">{headerRight}</div>}
+          <div className="flex items-center gap-3">
+            {headerRight}
+            <button
+              type="button"
+              onClick={() => setChatOpen(!chatOpen)}
+              className={`inline-flex h-9 items-center gap-2 rounded-[6px] border px-3 text-[13px] font-medium transition-colors ${
+                chatOpen
+                  ? 'border-[#1F4FD8] bg-[#EEF2FF] text-[#1F4FD8]'
+                  : 'border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              <MessageSquare className="h-4 w-4" strokeWidth={1.75} />
+              <span>Ask AI</span>
+              {watchAlertCount > 0 && (
+                <span className="rounded-[4px] bg-[#FEF2F2] px-1.5 py-0.5 text-[11px] font-semibold text-[#B91C1C] tabular-nums">
+                  {watchAlertCount}
+                </span>
+              )}
+            </button>
+          </div>
         </header>
 
         <main className={fullBleed ? 'flex-1' : 'flex-1 p-6'}>{children}</main>
       </div>
+      <AgentChatDrawer />
     </div>
   );
 }

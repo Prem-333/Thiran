@@ -23,6 +23,8 @@ export function AgentLoopPage() {
     deleteEquipmentBooking,
     resolveIncident,
     showToast,
+    setChatOpen,
+    sendChatMessage,
   } = useFest();
 
   const [selectedCaseId, setSelectedCaseId] = useState<AgentCaseId>('vendor-cancels');
@@ -145,10 +147,8 @@ export function AgentLoopPage() {
         'green'
       );
     } else {
-      showToast(
-        'No automatic plan matched — pick one of the 3 active cases below.',
-        'amber'
-      );
+      sendChatMessage(reportText);
+      setChatOpen(true);
     }
     setReportText('');
   };
