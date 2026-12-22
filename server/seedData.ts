@@ -25,6 +25,24 @@ export function seedDatabase(db: DatabaseSync): SeedResult {
     .get(DEMO_FEST_ID) as { id: string } | undefined;
 
   if (existing) {
+    const sponsorCount = db
+      .prepare('SELECT COUNT(*) AS cnt FROM sponsors WHERE fest_id = ?')
+      .get(DEMO_FEST_ID) as { cnt: number };
+    if (sponsorCount.cnt === 0) {
+      withImmediateTransaction(db, () => {
+        const insertSponsor = db.prepare(
+          'INSERT INTO sponsors (id, fest_id, name, tier, promised, received, due_date, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        );
+        for (const sp of [
+          ['spn1', 'Apex Tech Corp', 'Co-title', 300000, 200000, '05 Jan 2027', 'Partial'],
+          ['spn2', 'FinServe India', 'Main stage', 200000, 0, '15 Jan 2027', 'Promised'],
+          ['spn3', 'Campus Alumni Trust', 'Safety & cultural', 200000, 200000, '10 Dec 2026', 'Received'],
+          ['spn4', 'GreenBrew Drinks', 'Food court', 100000, 50000, '20 Jan 2027', 'Partial'],
+        ]) {
+          insertSponsor.run(sp[0], DEMO_FEST_ID, sp[1], sp[2], sp[3], sp[4], sp[5], sp[6]);
+        }
+      });
+    }
     return {
       festId: DEMO_FEST_ID,
       organiserUserId: DEMO_ORGANISER_ID,
@@ -400,6 +418,19 @@ export function seedDatabase(db: DatabaseSync): SeedResult {
       ['r8', 'Print banner color mismatch', 1, 3, 'Meera Joshi', 'Test proof differs from palette', 'Approve physical proof before full run', 'Mitigated'],
     ]) {
       insertRisk.run(r[0], DEMO_FEST_ID, r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
+    }
+
+    // Sponsors
+    const insertSponsor = db.prepare(
+      'INSERT INTO sponsors (id, fest_id, name, tier, promised, received, due_date, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    for (const sp of [
+      ['spn1', 'Apex Tech Corp', 'Co-title', 300000, 200000, '05 Jan 2027', 'Partial'],
+      ['spn2', 'FinServe India', 'Main stage', 200000, 0, '15 Jan 2027', 'Promised'],
+      ['spn3', 'Campus Alumni Trust', 'Safety & cultural', 200000, 200000, '10 Dec 2026', 'Received'],
+      ['spn4', 'GreenBrew Drinks', 'Food court', 100000, 50000, '20 Jan 2027', 'Partial'],
+    ]) {
+      insertSponsor.run(sp[0], DEMO_FEST_ID, sp[1], sp[2], sp[3], sp[4], sp[5], sp[6]);
     }
 
     return {

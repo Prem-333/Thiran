@@ -273,6 +273,34 @@ CREATE TABLE IF NOT EXISTS risks (
 
 CREATE INDEX IF NOT EXISTS idx_risks_fest_score ON risks(fest_id, score DESC);
 
+CREATE TABLE IF NOT EXISTS incidents (
+  id TEXT PRIMARY KEY,
+  fest_id TEXT NOT NULL REFERENCES fests(id) ON DELETE CASCADE,
+  reported_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  reporter TEXT NOT NULL,
+  venue TEXT NOT NULL,
+  category TEXT NOT NULL CHECK (category IN ('Power issue', 'Crowd queue', 'Medical help', 'Missing gear')),
+  note TEXT NOT NULL,
+  reported_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Open' CHECK (status IN ('Open', 'Resolved')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_incidents_fest ON incidents(fest_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS sponsors (
+  id TEXT PRIMARY KEY,
+  fest_id TEXT NOT NULL REFERENCES fests(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  tier TEXT NOT NULL,
+  promised INTEGER NOT NULL CHECK (promised >= 0),
+  received INTEGER NOT NULL DEFAULT 0 CHECK (received >= 0),
+  due_date TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('Received', 'Partial', 'Promised', 'Withdrawn'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_sponsors_fest ON sponsors(fest_id);
+
 -- =========================================================================
 -- Database Integrity Triggers
 -- =========================================================================

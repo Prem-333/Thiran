@@ -366,6 +366,132 @@ export function createVenue(
   return mapVenue(row);
 }
 
+export function loadSampleVenues(db: DatabaseSync, userId: string, festId: string): DbVenue[] {
+  requireOrganiser(db, userId, festId);
+
+  const samples: Array<{
+    slug: string;
+    name: string;
+    type: 'Indoor' | 'Outdoor';
+    capacity: number;
+    exits: number;
+    exitsDetail: string;
+    powerPoints: number;
+    powerPointsDetail: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  }> = [
+    {
+      slug: 'main-ground',
+      name: 'Main Ground',
+      type: 'Outdoor',
+      capacity: 2000,
+      exits: 4,
+      exitsDetail: '4 exits (North, East, South, Gate 3)',
+      powerPoints: 6,
+      powerPointsDetail: '6 points',
+      x: 8,
+      y: 12,
+      w: 38,
+      h: 36,
+    },
+    {
+      slug: 'auditorium',
+      name: 'Auditorium',
+      type: 'Indoor',
+      capacity: 600,
+      exits: 3,
+      exitsDetail: '3 exits (Main foyer, Left wing, Backstage)',
+      powerPoints: 4,
+      powerPointsDetail: '4 points',
+      x: 54,
+      y: 12,
+      w: 36,
+      h: 32,
+    },
+    {
+      slug: 'seminar-a',
+      name: 'Seminar Hall A',
+      type: 'Indoor',
+      capacity: 180,
+      exits: 2,
+      exitsDetail: '2 exits (Corridor front, Rear stair)',
+      powerPoints: 2,
+      powerPointsDetail: '2 points',
+      x: 35,
+      y: 52,
+      w: 24,
+      h: 18,
+    },
+    {
+      slug: 'food-court',
+      name: 'Food Court Lawn',
+      type: 'Outdoor',
+      capacity: 500,
+      exits: 3,
+      exitsDetail: '3 exits (Gate 1 side, Central walk, West lane)',
+      powerPoints: 4,
+      powerPointsDetail: '4 points',
+      x: 8,
+      y: 60,
+      w: 24,
+      h: 28,
+    },
+    {
+      slug: 'amphitheatre',
+      name: 'Amphitheatre',
+      type: 'Outdoor',
+      capacity: 350,
+      exits: 2,
+      exitsDetail: '2 exits (East steps, West steps)',
+      powerPoints: 2,
+      powerPointsDetail: '2 points',
+      x: 64,
+      y: 56,
+      w: 26,
+      h: 30,
+    },
+  ];
+
+  withImmediateTransaction(db, () => {
+    const existingCount =
+      queryOne<{ cnt: number }>(db.prepare('SELECT COUNT(*) AS cnt FROM venues WHERE fest_id = ?'), festId)
+        ?.cnt ?? 0;
+
+    if (existingCount === 0) {
+      const stmt = db.prepare(
+        `INSERT INTO venues (
+          id, fest_id, slug, name, type, capacity, exits, exits_detail,
+          power_points, power_points_detail, x, y, w, h, status, sort_order
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Setup', ?)`
+      );
+      samples.forEach((s, idx) => {
+        stmt.run(
+          `venue-${crypto.randomUUID()}`,
+          festId,
+          s.slug,
+          s.name,
+          s.type,
+          s.capacity,
+          s.exits,
+          s.exitsDetail,
+          s.powerPoints,
+          s.powerPointsDetail,
+          s.x,
+          s.y,
+          s.w,
+          s.h,
+          idx + 1
+        );
+      });
+    }
+  });
+
+  return listVenues(db, userId, festId);
+}
+
 export function updateVenue(
   db: DatabaseSync,
   userId: string,

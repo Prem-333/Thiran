@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { HttpError, requireOrganiser, requireVolunteerRecord } from '../auth/access.ts';
+import { HttpError, requireFestMember, requireOrganiser, requireVolunteerRecord } from '../auth/access.ts';
 import { queryAll, queryOne, withImmediateTransaction } from '../db/database.ts';
 import { hashPassword } from '../auth/crypto.ts';
 
@@ -20,6 +20,7 @@ export interface DbShiftView {
   teamLeadId: string;
   teamLeadName: string;
   assignedVolunteers: Array<{ id: string; name: string; status: AssignmentStatus }>;
+  replacementRequests: Array<{ id: string; name: string; reason: string | null }>;
 }
 
 export interface VolunteerPortalShift {
@@ -126,15 +127,16 @@ export function listOrganiserVolunteerData(
 
   const assignmentsRaw = db
     .prepare(
-      `SELECT sa.shift_id, sa.volunteer_id, sa.status, v.name
+      `SELECT sa.shift_id, sa.volunteer_id, sa.status, sa.cannot_attend_reason, v.name
        FROM shift_assignments sa
        JOIN volunteers v ON v.id = sa.volunteer_id
-       WHERE sa.fest_id = ? AND sa.status IN ('Confirmed', 'Pending')`
+       WHERE sa.fest_id = ?`
     )
     .all(festId) as Array<{
     shift_id: string;
     volunteer_id: string;
     status: AssignmentStatus;
+    cannot_attend_reason: string | null;
     name: string;
   }>;
 
@@ -142,14 +144,25 @@ export function listOrganiserVolunteerData(
     string,
     Array<{ id: string; name: string; status: AssignmentStatus }>
   >();
+  const replacementsByShift = new Map<
+    string,
+    Array<{ id: string; name: string; reason: string | null }>
+  >();
   for (const a of assignmentsRaw) {
-    const arr = assignmentsByShift.get(a.shift_id) ?? [];
-    arr.push({ id: a.volunteer_id, name: a.name, status: a.status });
-    assignmentsByShift.set(a.shift_id, arr);
+    if (a.status === 'Replacement requested') {
+      const reps = replacementsByShift.get(a.shift_id) ?? [];
+      reps.push({ id: a.volunteer_id, name: a.name, reason: a.cannot_attend_reason });
+      replacementsByShift.set(a.shift_id, reps);
+    } else {
+      const arr = assignmentsByShift.get(a.shift_id) ?? [];
+      arr.push({ id: a.volunteer_id, name: a.name, status: a.status });
+      assignmentsByShift.set(a.shift_id, arr);
+    }
   }
 
   const shifts: DbShiftView[] = shiftsRaw.map((s) => {
     const list = assignmentsByShift.get(s.id) ?? [];
+    const reps = replacementsByShift.get(s.id) ?? [];
     return {
       id: s.id,
       festId: s.fest_id,
@@ -164,6 +177,7 @@ export function listOrganiserVolunteerData(
       teamLeadId: s.team_lead_id,
       teamLeadName: s.team_lead_name,
       assignedVolunteers: list,
+      replacementRequests: reps,
     };
   });
 
@@ -584,5 +598,168 @@ export function linkVolunteerAccount(
     );
     return rows[0];
   });
+}
+
+export function createVolunteer(
+  db: DatabaseSync,
+  userId: string,
+  festId: string,
+  input: {
+    name: string;
+    year?: string;
+    preferredRole?: string;
+    phone?: string;
+    isSpare?: boolean;
+  }
+) {
+  requireOrganiser(db, userId, festId);
+  if (!input.name.trim()) {
+    throw new HttpError(400, 'Volunteer name is required.', 'VALIDATION_ERROR');
+  }
+  const volId = `vol-${crypto.randomUUID()}`;
+  withImmediateTransaction(db, () => {
+    db.prepare(
+      `INSERT INTO volunteers (id, fest_id, name, phone, year, preferred_role, is_spare)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      volId,
+      festId,
+      input.name.trim(),
+      input.phone?.trim() || null,
+      input.year?.trim() || '2nd year',
+      input.preferredRole?.trim() || 'General',
+      input.isSpare === false ? 0 : 1
+    );
+  });
+  return queryOne<{
+    id: string;
+    name: string;
+    year: string | null;
+    preferred_role: string | null;
+    is_spare: number;
+  }>(db.prepare('SELECT id, name, year, preferred_role, is_spare FROM volunteers WHERE id = ?'), volId);
+}
+
+export function createTeamLead(
+  db: DatabaseSync,
+  userId: string,
+  festId: string,
+  input: { name: string; area: string; phone: string }
+) {
+  requireOrganiser(db, userId, festId);
+  if (!input.name.trim() || !input.area.trim() || !input.phone.trim()) {
+    throw new HttpError(400, 'Team lead name, area, and phone are required.', 'VALIDATION_ERROR');
+  }
+  const leadId = `tl-${crypto.randomUUID()}`;
+  withImmediateTransaction(db, () => {
+    db.prepare('INSERT INTO team_leads (id, fest_id, name, area, phone) VALUES (?, ?, ?, ?, ?)').run(
+      leadId,
+      festId,
+      input.name.trim(),
+      input.area.trim(),
+      input.phone.trim()
+    );
+  });
+  return queryOne<{ id: string; name: string; area: string; phone: string }>(
+    db.prepare('SELECT id, name, area, phone FROM team_leads WHERE id = ?'),
+    leadId
+  );
+}
+
+export type IncidentCategory = 'Power issue' | 'Crowd queue' | 'Medical help' | 'Missing gear';
+
+export function listIncidents(db: DatabaseSync, userId: string, festId: string) {
+  requireOrganiser(db, userId, festId);
+  return queryAll<{
+    id: string;
+    reporter: string;
+    venue: string;
+    category: IncidentCategory;
+    note: string;
+    reported_at: string;
+    status: 'Open' | 'Resolved';
+  }>(
+    db.prepare(
+      'SELECT id, reporter, venue, category, note, reported_at, status FROM incidents WHERE fest_id = ? ORDER BY created_at DESC, id DESC'
+    ),
+    festId
+  ).map((i) => ({
+    id: i.id,
+    reporter: i.reporter,
+    venue: i.venue,
+    category: i.category,
+    note: i.note,
+    reportedAt: i.reported_at,
+    status: i.status,
+  }));
+}
+
+export function reportIncident(
+  db: DatabaseSync,
+  userId: string,
+  festId: string,
+  input: { venue: string; category: IncidentCategory; note: string; reporter?: string }
+) {
+  const membership = requireFestMember(db, userId, festId);
+  const allowed: IncidentCategory[] = ['Power issue', 'Crowd queue', 'Medical help', 'Missing gear'];
+  if (!allowed.includes(input.category)) {
+    throw new HttpError(400, 'Invalid incident category.', 'VALIDATION_ERROR');
+  }
+  if (!input.venue.trim() || !input.note.trim()) {
+    throw new HttpError(400, 'Location and note are required.', 'VALIDATION_ERROR');
+  }
+
+  let reporterName = input.reporter?.trim() || 'Team member';
+  if (membership.role === 'volunteer') {
+    const vol = requireVolunteerRecord(db, userId, festId);
+    reporterName = vol.name;
+  }
+
+  const incidentId = `inc-${crypto.randomUUID()}`;
+  const reportedAt = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+
+  withImmediateTransaction(db, () => {
+    db.prepare(
+      `INSERT INTO incidents (id, fest_id, reported_by_user_id, reporter, venue, category, note, reported_at, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Open')`
+    ).run(
+      incidentId,
+      festId,
+      userId,
+      reporterName,
+      input.venue.trim(),
+      input.category,
+      input.note.trim(),
+      reportedAt
+    );
+  });
+
+  return {
+    id: incidentId,
+    reporter: reporterName,
+    venue: input.venue.trim(),
+    category: input.category,
+    note: input.note.trim(),
+    reportedAt,
+    status: 'Open' as const,
+  };
+}
+
+export function resolveIncident(
+  db: DatabaseSync,
+  userId: string,
+  festId: string,
+  incidentId: string
+) {
+  requireOrganiser(db, userId, festId);
+  withImmediateTransaction(db, () => {
+    const info = db
+      .prepare("UPDATE incidents SET status = 'Resolved' WHERE id = ? AND fest_id = ?")
+      .run(incidentId, festId);
+    if (info.changes === 0) {
+      throw new HttpError(404, 'Incident not found.', 'NOT_FOUND');
+    }
+  });
+  return listIncidents(db, userId, festId);
 }
 

@@ -463,6 +463,66 @@ export function toggleTaskDone(db: DatabaseSync, userId: string, festId: string,
   return listTasksAndApprovals(db, userId, festId).tasks;
 }
 
+export function updateTask(
+  db: DatabaseSync,
+  userId: string,
+  festId: string,
+  taskId: string,
+  patch: Partial<{ title: string; area: string; owner: string; due: string; status: TaskStatus }>
+) {
+  requireOrganiser(db, userId, festId);
+  const allowed: TaskStatus[] = ['Overdue', 'Due today', 'In progress', 'On track', 'Done'];
+  if (patch.status !== undefined && !allowed.includes(patch.status)) {
+    throw new HttpError(400, 'Invalid task status.', 'VALIDATION_ERROR');
+  }
+  withImmediateTransaction(db, () => {
+    const existing = queryOne<{
+      id: string;
+      title: string;
+      area: string;
+      owner: string;
+      due_label: string;
+      status: TaskStatus;
+    }>(
+      db.prepare('SELECT id, title, area, owner, due_label, status FROM tasks WHERE id = ? AND fest_id = ?'),
+      taskId,
+      festId
+    );
+    if (!existing) {
+      throw new HttpError(404, 'Task not found.', 'NOT_FOUND');
+    }
+    const nextTitle = patch.title !== undefined ? patch.title.trim() : existing.title;
+    if (!nextTitle) {
+      throw new HttpError(400, 'Task title is required.', 'VALIDATION_ERROR');
+    }
+    db.prepare(
+      'UPDATE tasks SET title = ?, area = ?, owner = ?, due_label = ?, status = ? WHERE id = ? AND fest_id = ?'
+    ).run(
+      nextTitle,
+      patch.area ?? existing.area,
+      patch.owner ?? existing.owner,
+      patch.due ?? existing.due_label,
+      patch.status ?? existing.status,
+      taskId,
+      festId
+    );
+  });
+  return listTasksAndApprovals(db, userId, festId).tasks;
+}
+
+export function deleteTask(db: DatabaseSync, userId: string, festId: string, taskId: string) {
+  requireOrganiser(db, userId, festId);
+  withImmediateTransaction(db, () => {
+    const info = db
+      .prepare('DELETE FROM tasks WHERE id = ? AND fest_id = ?')
+      .run(taskId, festId);
+    if (info.changes === 0) {
+      throw new HttpError(404, 'Task not found.', 'NOT_FOUND');
+    }
+  });
+  return listTasksAndApprovals(db, userId, festId).tasks;
+}
+
 export function approveApprovalItem(
   db: DatabaseSync,
   userId: string,
@@ -476,6 +536,38 @@ export function approveApprovalItem(
         "UPDATE approvals SET status = 'Approved', approved_by = ?, approved_at = datetime('now') WHERE id = ? AND fest_id = ?"
       )
       .run(userId, approvalId, festId);
+    if (info.changes === 0) {
+      throw new HttpError(404, 'Approval item not found.', 'NOT_FOUND');
+    }
+  });
+  return listTasksAndApprovals(db, userId, festId).approvals;
+}
+
+export function updateApprovalStatus(
+  db: DatabaseSync,
+  userId: string,
+  festId: string,
+  approvalId: string,
+  status: ApprovalStatus
+) {
+  requireOrganiser(db, userId, festId);
+  const allowed: ApprovalStatus[] = ['Overdue', 'Waiting', 'Ready', 'Approved'];
+  if (!allowed.includes(status)) {
+    throw new HttpError(400, 'Invalid approval status.', 'VALIDATION_ERROR');
+  }
+  withImmediateTransaction(db, () => {
+    const info =
+      status === 'Approved'
+        ? db
+            .prepare(
+              "UPDATE approvals SET status = ?, approved_by = ?, approved_at = datetime('now') WHERE id = ? AND fest_id = ?"
+            )
+            .run(status, userId, approvalId, festId)
+        : db
+            .prepare(
+              'UPDATE approvals SET status = ?, approved_by = NULL, approved_at = NULL WHERE id = ? AND fest_id = ?'
+            )
+            .run(status, approvalId, festId);
     if (info.changes === 0) {
       throw new HttpError(404, 'Approval item not found.', 'NOT_FOUND');
     }
@@ -730,4 +822,85 @@ export function updateRiskStatus(
     }
   });
   return listRisksForOrganiser(db, userId, festId);
+}
+
+// Sponsors
+export type SponsorStatus = 'Received' | 'Partial' | 'Promised' | 'Withdrawn';
+
+export function listSponsorsForOrganiser(db: DatabaseSync, userId: string, festId: string) {
+  requireOrganiser(db, userId, festId);
+  return queryAll<{
+    id: string;
+    name: string;
+    tier: string;
+    promised: number;
+    received: number;
+    due_date: string;
+    status: SponsorStatus;
+  }>(db.prepare('SELECT * FROM sponsors WHERE fest_id = ? ORDER BY id ASC'), festId).map((s) => ({
+    id: s.id,
+    name: s.name,
+    tier: s.tier,
+    promised: s.promised,
+    received: s.received,
+    dueDate: s.due_date,
+    status: s.status,
+  }));
+}
+
+export function updateSponsorReceived(
+  db: DatabaseSync,
+  userId: string,
+  festId: string,
+  sponsorId: string,
+  received: number
+) {
+  requireOrganiser(db, userId, festId);
+  if (!Number.isFinite(received) || received < 0) {
+    throw new HttpError(400, 'Received amount must be non-negative.', 'VALIDATION_ERROR');
+  }
+  withImmediateTransaction(db, () => {
+    const existing = queryOne<{ promised: number; status: SponsorStatus }>(
+      db.prepare('SELECT promised, status FROM sponsors WHERE id = ? AND fest_id = ?'),
+      sponsorId,
+      festId
+    );
+    if (!existing) {
+      throw new HttpError(404, 'Sponsor not found.', 'NOT_FOUND');
+    }
+    const clean = Math.round(received);
+    const nextStatus: SponsorStatus =
+      existing.status === 'Withdrawn'
+        ? 'Withdrawn'
+        : clean >= existing.promised
+        ? 'Received'
+        : clean > 0
+        ? 'Partial'
+        : 'Promised';
+    db.prepare('UPDATE sponsors SET received = ?, status = ? WHERE id = ? AND fest_id = ?').run(
+      clean,
+      nextStatus,
+      sponsorId,
+      festId
+    );
+  });
+  return listSponsorsForOrganiser(db, userId, festId);
+}
+
+export function markSponsorWithdrawn(
+  db: DatabaseSync,
+  userId: string,
+  festId: string,
+  sponsorId: string
+) {
+  requireOrganiser(db, userId, festId);
+  withImmediateTransaction(db, () => {
+    const info = db
+      .prepare("UPDATE sponsors SET status = 'Withdrawn' WHERE id = ? AND fest_id = ?")
+      .run(sponsorId, festId);
+    if (info.changes === 0) {
+      throw new HttpError(404, 'Sponsor not found.', 'NOT_FOUND');
+    }
+  });
+  return listSponsorsForOrganiser(db, userId, festId);
 }

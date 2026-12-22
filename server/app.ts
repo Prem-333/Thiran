@@ -19,20 +19,27 @@ import {
   createRisk,
   createTask,
   createVendor,
+  deleteTask,
   getBudgetForOrganiser,
   getWhatIfState,
   listRisksForOrganiser,
+  listSponsorsForOrganiser,
   listTasksAndApprovals,
   listVendorsForOrganiser,
+  markSponsorWithdrawn,
   selectWhatIfScenario,
   sendVendorRequest,
   setWhatIfDecision,
   switchActiveBudgetPlan,
   toggleTaskDone,
+  updateApprovalStatus,
   updateBudgetPaid,
   updateRiskStatus,
+  updateSponsorReceived,
+  updateTask,
   updateVendorDraft,
   updateVendorStatus,
+  type ApprovalStatus,
   type BudgetPlanTier,
   type RiskStatus,
   type TaskStatus,
@@ -50,6 +57,7 @@ import {
   deleteVenue,
   getFestSetupBundle,
   listVenues,
+  loadSampleVenues,
   reorderFestPriorities,
   resolveBlueprintFile,
   saveBlueprintRecord,
@@ -59,12 +67,18 @@ import {
 import {
   assignVolunteerToShift,
   createShift,
+  createTeamLead,
+  createVolunteer,
   getVolunteerPortalData,
   linkVolunteerAccount,
+  listIncidents,
   listOrganiserVolunteerData,
   markVolunteerCannotAttend,
   reinstateVolunteerAssignment,
+  reportIncident,
+  resolveIncident,
   unassignVolunteerFromShift,
+  type IncidentCategory,
 } from './services/volunteerService.ts';
 
 export interface AppDependencies {
@@ -258,6 +272,12 @@ export function createApp(deps: AppDependencies) {
   app.get('/api/fests/:festId/venues', (req: Request, res: Response) => {
     const user = requireAuth(req, deps.db, deps.sessionSecret);
     res.json({ venues: listVenues(deps.db, user.id, paramStr(req.params.festId)) });
+  });
+
+  app.post('/api/fests/:festId/venues/sample', (req: Request, res: Response) => {
+    const user = requireAuth(req, deps.db, deps.sessionSecret);
+    const venues = loadSampleVenues(deps.db, user.id, paramStr(req.params.festId));
+    res.status(201).json({ venues });
   });
 
   app.post('/api/fests/:festId/venues', (req: Request, res: Response) => {
@@ -465,6 +485,36 @@ export function createApp(deps: AppDependencies) {
     res.json({ tasks });
   });
 
+  app.patch('/api/fests/:festId/tasks/:taskId', (req: Request, res: Response) => {
+    const user = requireAuth(req, deps.db, deps.sessionSecret);
+    const body = (req.body ?? {}) as Partial<{
+      title: string;
+      area: string;
+      owner: string;
+      due: string;
+      status: TaskStatus;
+    }>;
+    const tasks = updateTask(
+      deps.db,
+      user.id,
+      paramStr(req.params.festId),
+      paramStr(req.params.taskId),
+      body
+    );
+    res.json({ tasks });
+  });
+
+  app.delete('/api/fests/:festId/tasks/:taskId', (req: Request, res: Response) => {
+    const user = requireAuth(req, deps.db, deps.sessionSecret);
+    const tasks = deleteTask(
+      deps.db,
+      user.id,
+      paramStr(req.params.festId),
+      paramStr(req.params.taskId)
+    );
+    res.json({ tasks });
+  });
+
   app.post('/api/fests/:festId/approvals/:approvalId/approve', (req: Request, res: Response) => {
     const user = requireAuth(req, deps.db, deps.sessionSecret);
     const approvals = approveApprovalItem(
@@ -472,6 +522,19 @@ export function createApp(deps: AppDependencies) {
       user.id,
       paramStr(req.params.festId),
       paramStr(req.params.approvalId)
+    );
+    res.json({ approvals });
+  });
+
+  app.patch('/api/fests/:festId/approvals/:approvalId/status', (req: Request, res: Response) => {
+    const user = requireAuth(req, deps.db, deps.sessionSecret);
+    const body = (req.body ?? {}) as { status?: ApprovalStatus };
+    const approvals = updateApprovalStatus(
+      deps.db,
+      user.id,
+      paramStr(req.params.festId),
+      paramStr(req.params.approvalId),
+      body.status as ApprovalStatus
     );
     res.json({ approvals });
   });
@@ -527,6 +590,35 @@ export function createApp(deps: AppDependencies) {
       Number(body.paid ?? 0)
     );
     res.json(summary);
+  });
+
+  app.get('/api/fests/:festId/sponsors', (req: Request, res: Response) => {
+    const user = requireAuth(req, deps.db, deps.sessionSecret);
+    res.json({ sponsors: listSponsorsForOrganiser(deps.db, user.id, paramStr(req.params.festId)) });
+  });
+
+  app.patch('/api/fests/:festId/sponsors/:sponsorId/received', (req: Request, res: Response) => {
+    const user = requireAuth(req, deps.db, deps.sessionSecret);
+    const body = (req.body ?? {}) as { received?: number };
+    const sponsors = updateSponsorReceived(
+      deps.db,
+      user.id,
+      paramStr(req.params.festId),
+      paramStr(req.params.sponsorId),
+      Number(body.received ?? 0)
+    );
+    res.json({ sponsors });
+  });
+
+  app.post('/api/fests/:festId/sponsors/:sponsorId/withdraw', (req: Request, res: Response) => {
+    const user = requireAuth(req, deps.db, deps.sessionSecret);
+    const sponsors = markSponsorWithdrawn(
+      deps.db,
+      user.id,
+      paramStr(req.params.festId),
+      paramStr(req.params.sponsorId)
+    );
+    res.json({ sponsors });
   });
 
   app.get('/api/fests/:festId/what-if', (req: Request, res: Response) => {
@@ -743,6 +835,36 @@ export function createApp(deps: AppDependencies) {
     res.json({ ok: true });
   });
 
+  app.post('/api/fests/:festId/volunteers', (req: Request, res: Response) => {
+    const user = requireAuth(req, deps.db, deps.sessionSecret);
+    const body = (req.body ?? {}) as {
+      name?: string;
+      year?: string;
+      preferredRole?: string;
+      phone?: string;
+      isSpare?: boolean;
+    };
+    const created = createVolunteer(deps.db, user.id, paramStr(req.params.festId), {
+      name: String(body.name ?? ''),
+      year: body.year,
+      preferredRole: body.preferredRole,
+      phone: body.phone,
+      isSpare: body.isSpare,
+    });
+    res.status(201).json({ volunteer: created });
+  });
+
+  app.post('/api/fests/:festId/team-leads', (req: Request, res: Response) => {
+    const user = requireAuth(req, deps.db, deps.sessionSecret);
+    const body = (req.body ?? {}) as { name?: string; area?: string; phone?: string };
+    const teamLead = createTeamLead(deps.db, user.id, paramStr(req.params.festId), {
+      name: String(body.name ?? ''),
+      area: String(body.area ?? ''),
+      phone: String(body.phone ?? ''),
+    });
+    res.status(201).json({ teamLead });
+  });
+
   app.post('/api/fests/:festId/volunteers/:volunteerId/link-account', (req: Request, res: Response) => {
     const user = requireAuth(req, deps.db, deps.sessionSecret);
     const body = (req.body ?? {}) as { email?: string; password?: string };
@@ -787,6 +909,42 @@ export function createApp(deps: AppDependencies) {
       res.json(getVolunteerPortalData(deps.db, user.id, festId));
     }
   );
+
+  // =========================================================================
+  // Incidents (Report by Volunteer or Organiser; View & Resolve by Organiser)
+  // =========================================================================
+  app.get('/api/fests/:festId/incidents', (req: Request, res: Response) => {
+    const user = requireAuth(req, deps.db, deps.sessionSecret);
+    res.json({ incidents: listIncidents(deps.db, user.id, paramStr(req.params.festId)) });
+  });
+
+  app.post('/api/fests/:festId/incidents', (req: Request, res: Response) => {
+    const user = requireAuth(req, deps.db, deps.sessionSecret);
+    const body = (req.body ?? {}) as {
+      venue?: string;
+      category?: IncidentCategory;
+      note?: string;
+      reporter?: string;
+    };
+    const incident = reportIncident(deps.db, user.id, paramStr(req.params.festId), {
+      venue: String(body.venue ?? ''),
+      category: (body.category ?? 'Crowd queue') as IncidentCategory,
+      note: String(body.note ?? ''),
+      reporter: body.reporter,
+    });
+    res.status(201).json({ incident });
+  });
+
+  app.patch('/api/fests/:festId/incidents/:incidentId/resolve', (req: Request, res: Response) => {
+    const user = requireAuth(req, deps.db, deps.sessionSecret);
+    const incidents = resolveIncident(
+      deps.db,
+      user.id,
+      paramStr(req.params.festId),
+      paramStr(req.params.incidentId)
+    );
+    res.json({ incidents });
+  });
 
   // =========================================================================
   // Error Middleware

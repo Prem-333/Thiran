@@ -1,10 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Link, NavLink, useLocation } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   Calendar,
   FlaskConical,
   LayoutGrid,
+  LogOut,
   Map,
   Menu,
   MessageSquare,
@@ -17,6 +18,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { useAuth } from '../state/AuthContext';
 import { useFest } from '../state/FestContext';
 import { formatFestDateRange, formatINRPlain } from '../utils/format';
 import { AgentChatDrawer } from './AgentChatDrawer';
@@ -41,8 +43,10 @@ const NAV_ITEMS = [
 ];
 
 export function AppShell({ title, headerRight, children, fullBleed = false }: AppShellProps) {
-  const { state, chatOpen, setChatOpen } = useFest();
+  const { user, activeFestId, logout } = useAuth();
+  const { state, chatOpen, setChatOpen, showToast } = useFest();
   const location = useLocation();
+  const navigate = useNavigate();
   const isSetupActive = location.pathname.startsWith('/setup');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -88,11 +92,17 @@ export function AppShell({ title, headerRight, children, fullBleed = false }: Ap
       <div className="px-3 pb-3">
         <div className="rounded-[6px] border border-[#D1D5DB] bg-white px-3 py-2.5">
           <div className="truncate text-[14px] font-semibold text-[#111827]">
-            {state.festDetails.name}
+            {activeFestId ? state.festDetails.name : 'No fest created yet'}
           </div>
           <div className="mt-0.5 truncate text-[12px] text-[#4B5563] tabular-nums">
-            {formatFestDateRange(state.festDetails.startDate, state.festDetails.endDate)} ·{' '}
-            {formatINRPlain(state.festDetails.expectedCrowd)} students
+            {activeFestId ? (
+              <>
+                {formatFestDateRange(state.festDetails.startDate, state.festDetails.endDate)} ·{' '}
+                {formatINRPlain(state.festDetails.expectedCrowd)} students
+              </>
+            ) : (
+              'Complete Step 1 setup'
+            )}
           </div>
         </div>
       </div>
@@ -148,14 +158,30 @@ export function AppShell({ title, headerRight, children, fullBleed = false }: Ap
       </nav>
 
       <div className="border-t border-[#E5E7EB] px-4 py-3">
-        <Link
-          to="/login"
-          className="flex min-h-[36px] items-center gap-2 text-[13px] font-medium text-[#374151] hover:text-[#111827]"
-          title="Sign out / switch account"
-        >
-          <User className="h-4 w-4 shrink-0 text-[#4B5563]" strokeWidth={1.75} />
-          <span className="truncate">{state.userName}</span>
-        </Link>
+        <div className="flex items-center justify-between gap-2">
+          <Link
+            to="/login"
+            className="flex min-w-0 min-h-[36px] flex-1 items-center gap-2 text-[13px] font-medium text-[#374151] hover:text-[#111827]"
+            title="Account details"
+          >
+            <User className="h-4 w-4 shrink-0 text-[#4B5563]" strokeWidth={1.75} />
+            <span className="truncate">{user?.fullName || state.userName}</span>
+          </Link>
+          <button
+            type="button"
+            aria-label="Sign out"
+            title="Sign out"
+            onClick={() => {
+              void logout().then(() => {
+                showToast('Signed out.', 'neutral');
+                navigate('/login');
+              });
+            }}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827]"
+          >
+            <LogOut className="h-4 w-4" strokeWidth={1.75} />
+          </button>
+        </div>
       </div>
     </>
   );

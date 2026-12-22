@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowUpRight,
   CalendarClock,
@@ -22,6 +23,18 @@ import {
 import { AppShell } from '../components/AppShell';
 import { Modal } from '../components/Modal';
 import { StatusBadge } from '../components/StatusBadge';
+import { ApiError } from '../data/apiClient';
+import { fetchScheduleSlotsApi } from '../data/scheduleApi';
+import {
+  approveApprovalApi,
+  createTaskApi,
+  deleteTaskApi,
+  fetchTasksAndApprovalsApi,
+  toggleTaskDoneApi,
+  updateApprovalStatusApi,
+  updateTaskApi,
+} from '../data/tasksApi';
+import { useAuth } from '../state/AuthContext';
 import { useFest } from '../state/FestContext';
 import type {
   ApprovalItem,
@@ -183,17 +196,51 @@ const EMPTY_TASK_FORM = {
 };
 
 export function DashboardPage() {
+  const { activeFestId } = useAuth();
   const {
     state,
-    addTask,
-    updateTask,
-    toggleTaskDone,
-    deleteTask,
-    restoreTask,
-    approveItem,
-    updateApprovalStatus,
+    syncTasks,
+    syncApprovals,
+    syncScheduleSlots,
     updateRiskStatus,
+    showToast,
   } = useFest();
+
+  const [opsLoading, setOpsLoading] = useState(Boolean(activeFestId));
+  const [opsError, setOpsError] = useState<string | null>(null);
+  const [mutating, setMutating] = useState(false);
+
+  const loadTasksAndSchedule = useCallback(
+    async (festId: string) => {
+      setOpsLoading(true);
+      setOpsError(null);
+      try {
+        const [opsRes, schedRes] = await Promise.all([
+          fetchTasksAndApprovalsApi(festId),
+          fetchScheduleSlotsApi(festId),
+        ]);
+        syncTasks(opsRes.tasks);
+        syncApprovals(opsRes.approvals);
+        syncScheduleSlots(schedRes.slots);
+      } catch (err) {
+        setOpsError(
+          err instanceof ApiError ? err.message : 'Unable to load dashboard tasks and approvals.'
+        );
+      } finally {
+        setOpsLoading(false);
+      }
+    },
+    [syncApprovals, syncScheduleSlots, syncTasks]
+  );
+
+  useEffect(() => {
+    if (!activeFestId) {
+      setOpsLoading(false);
+      setOpsError(null);
+      return;
+    }
+    void loadTasksAndSchedule(activeFestId);
+  }, [activeFestId, loadTasksAndSchedule]);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -280,19 +327,64 @@ export function DashboardPage() {
     return () => window.clearTimeout(timer);
   }, [lastApprovedItem]);
 
-  const handleApproveItem = (item: ApprovalItem) => {
-    setLastApprovedItem({
-      id: item.id,
-      title: item.title,
-      previousStatus: item.status,
-    });
-    approveItem(item.id);
+  const handleApproveItem = async (item: ApprovalItem) => {
+    if (!activeFestId || mutating) return;
+    setMutating(true);
+    try {
+      const res = await approveApprovalApi(activeFestId, item.id);
+      syncApprovals(res.approvals);
+      setLastApprovedItem({
+        id: item.id,
+        title: item.title,
+        previousStatus: item.status,
+      });
+      showToast('Approval confirmed.', 'green');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Failed to approve item.', 'red');
+    } finally {
+      setMutating(false);
+    }
   };
 
-  const handleUndoApprove = () => {
+  const handleUpdateApprovalStatus = async (id: string, status: ApprovalItem['status']) => {
+    if (!activeFestId || mutating) return;
+    setMutating(true);
+    try {
+      const res = await updateApprovalStatusApi(activeFestId, id, status);
+      syncApprovals(res.approvals);
+      showToast(
+        status === 'Approved' ? 'Approval confirmed.' : `Approval moved to ${status}.`,
+        status === 'Approved' ? 'green' : status === 'Overdue' ? 'red' : 'amber'
+      );
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Failed to update approval.', 'red');
+    } finally {
+      setMutating(false);
+    }
+  };
+
+  const handleUndoApprove = async () => {
     if (!lastApprovedItem) return;
-    updateApprovalStatus(lastApprovedItem.id, lastApprovedItem.previousStatus);
+    await handleUpdateApprovalStatus(lastApprovedItem.id, lastApprovedItem.previousStatus);
     setLastApprovedItem(null);
+  };
+
+  const handleApproveReadyAll = async () => {
+    if (!activeFestId || mutating || approvalMetrics.readyItems.length === 0) return;
+    setMutating(true);
+    try {
+      let latest = state.approvals;
+      for (const item of approvalMetrics.readyItems) {
+        const res = await approveApprovalApi(activeFestId, item.id);
+        latest = res.approvals;
+      }
+      syncApprovals(latest);
+      showToast('Ready approvals confirmed.', 'green');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Failed to approve ready items.', 'red');
+    } finally {
+      setMutating(false);
+    }
   };
 
   const budgetMetrics = useMemo(() => {
@@ -481,8 +573,9 @@ export function DashboardPage() {
     };
   }, [state.risks]);
 
-  const handleSaveTask = (e: React.FormEvent) => {
+  const handleSaveTask = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!activeFestId || mutating) return;
     const title = taskForm.title.trim();
     if (!title) return;
     const payload = {
@@ -492,26 +585,88 @@ export function DashboardPage() {
       due: taskForm.due.trim() || 'TBD',
     };
 
-    if (editingTaskId) {
-      updateTask(editingTaskId, payload);
-    } else {
-      addTask(payload);
+    setMutating(true);
+    try {
+      if (editingTaskId) {
+        const res = await updateTaskApi(activeFestId, editingTaskId, payload);
+        syncTasks(res.tasks);
+        showToast('Task updated.', 'green');
+      } else {
+        const res = await createTaskApi(activeFestId, payload);
+        syncTasks(res.tasks);
+        showToast('Task added.', 'green');
+      }
+      setTaskModalOpen(false);
+      setEditingTaskId(null);
+      setTaskForm(EMPTY_TASK_FORM);
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Failed to save task.', 'red');
+    } finally {
+      setMutating(false);
     }
-
-    setTaskModalOpen(false);
-    setEditingTaskId(null);
-    setTaskForm(EMPTY_TASK_FORM);
   };
 
-  const handleDeleteTask = (task: TaskItem) => {
-    deleteTask(task.id);
-    setLastDeletedTask(task);
+  const handleToggleTaskDone = async (taskId: string) => {
+    if (!activeFestId || mutating) return;
+    setMutating(true);
+    try {
+      const res = await toggleTaskDoneApi(activeFestId, taskId);
+      syncTasks(res.tasks);
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Failed to update task.', 'red');
+    } finally {
+      setMutating(false);
+    }
   };
 
-  const handleUndoDelete = () => {
-    if (!lastDeletedTask) return;
-    restoreTask(lastDeletedTask);
-    setLastDeletedTask(null);
+  const handleInlineTaskStatus = async (taskId: string, status: TaskItem['status']) => {
+    if (!activeFestId || mutating) return;
+    setMutating(true);
+    try {
+      const res = await updateTaskApi(activeFestId, taskId, { status });
+      syncTasks(res.tasks);
+      showToast('Task updated.', 'green');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Failed to update status.', 'red');
+    } finally {
+      setMutating(false);
+    }
+  };
+
+  const handleDeleteTask = async (task: TaskItem) => {
+    if (!activeFestId || mutating) return;
+    setMutating(true);
+    try {
+      const res = await deleteTaskApi(activeFestId, task.id);
+      syncTasks(res.tasks);
+      setLastDeletedTask(task);
+      showToast('Task deleted.', 'neutral');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Failed to delete task.', 'red');
+    } finally {
+      setMutating(false);
+    }
+  };
+
+  const handleUndoDelete = async () => {
+    if (!activeFestId || !lastDeletedTask || mutating) return;
+    setMutating(true);
+    try {
+      const res = await createTaskApi(activeFestId, {
+        title: lastDeletedTask.title,
+        area: lastDeletedTask.area,
+        owner: lastDeletedTask.owner,
+        due: lastDeletedTask.due,
+        status: lastDeletedTask.status,
+      });
+      syncTasks(res.tasks);
+      setLastDeletedTask(null);
+      showToast('Task restored.', 'green');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Failed to restore task.', 'red');
+    } finally {
+      setMutating(false);
+    }
   };
 
   const scrollToApprovals = () => {
@@ -538,8 +693,9 @@ export function DashboardPage() {
           </span>
           <button
             type="button"
+            disabled={!activeFestId}
             onClick={openAddTaskModal}
-            className="inline-flex h-9 items-center gap-2 rounded-[6px] bg-[#1F4FD8] px-3.5 text-[13px] font-medium text-white hover:bg-[#1A42B8]"
+            className="inline-flex h-9 items-center gap-2 rounded-[6px] bg-[#1F4FD8] px-3.5 text-[13px] font-medium text-white hover:bg-[#1A42B8] disabled:opacity-50"
             title="Add task (shortcut: N)"
           >
             <span>Add task</span>
@@ -551,6 +707,23 @@ export function DashboardPage() {
       }
     >
       <div className="space-y-4">
+        {!activeFestId && (
+          <section className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[#C7D2FE] bg-[#EEF2FF] px-4 py-3 text-[13px]">
+            <div>
+              <strong className="font-semibold text-[#111827]">No fest created yet.</strong>{' '}
+              <span className="text-[#4B5563]">
+                Start Fest Setup to configure your dates, budget, and venues.
+              </span>
+            </div>
+            <Link
+              to="/setup/details"
+              className="inline-flex h-9 items-center rounded-[6px] bg-[#1F4FD8] px-4 text-[13px] font-medium text-white hover:bg-[#1A42B8]"
+            >
+              Start setup
+            </Link>
+          </section>
+        )}
+
         {/* Live Cross-Module Attention Strip */}
         {alerts.length > 0 && (
           <section
@@ -1004,7 +1177,7 @@ export function DashboardPage() {
                 <div className="flex shrink-0 items-center gap-3">
                   <button
                     type="button"
-                    onClick={handleUndoDelete}
+                    onClick={() => void handleUndoDelete()}
                     className="inline-flex items-center gap-1 font-semibold text-[#1F4FD8] hover:underline"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
@@ -1023,7 +1196,25 @@ export function DashboardPage() {
             )}
 
             <div className="p-4">
-              {taskMetrics.filtered.length === 0 ? (
+              {opsLoading ? (
+                <div className="py-10 text-center text-[13px] text-[#6B7280]">Loading tasks…</div>
+              ) : opsError ? (
+                <div className="rounded-[6px] border border-[#FECACA] bg-[#FEF2F2] p-4">
+                  <div className="flex items-start gap-2 text-[13px] font-medium text-[#B91C1C]">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{opsError}</span>
+                  </div>
+                  {activeFestId && (
+                    <button
+                      type="button"
+                      onClick={() => void loadTasksAndSchedule(activeFestId)}
+                      className="mt-3 h-8 rounded-[6px] bg-[#1F4FD8] px-3 text-[12px] font-medium text-white hover:bg-[#1A42B8]"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </div>
+              ) : taskMetrics.filtered.length === 0 ? (
                 <div className="flex flex-col items-center justify-center rounded-[6px] border border-dashed border-[#D1D5DB] px-4 py-10 text-center">
                   <CheckCircle2 className="h-7 w-7 text-[#16A34A]" />
                   <p className="mt-2 text-[14px] font-medium text-[#111827]">
@@ -1062,7 +1253,8 @@ export function DashboardPage() {
                             type="checkbox"
                             id={`task-done-${task.id}`}
                             checked={done}
-                            onChange={() => toggleTaskDone(task.id)}
+                            disabled={mutating}
+                            onChange={() => void handleToggleTaskDone(task.id)}
                             aria-label={`Mark "${task.title}" as ${done ? 'in progress' : 'done'}`}
                             className="mt-1 h-5 w-5 shrink-0 cursor-pointer rounded border-[#9CA3AF] accent-[#1F4FD8] focus:ring-2 focus:ring-[#1F4FD8]/30"
                           />
@@ -1109,10 +1301,12 @@ export function DashboardPage() {
                                 <select
                                   id={`task-status-${task.id}`}
                                   value={task.status}
+                                  disabled={mutating}
                                   onChange={(e) =>
-                                    updateTask(task.id, {
-                                      status: e.target.value as TaskItem['status'],
-                                    })
+                                    void handleInlineTaskStatus(
+                                      task.id,
+                                      e.target.value as TaskItem['status']
+                                    )
                                   }
                                   className={`h-8 rounded-[6px] border pl-2.5 text-[13px] font-medium focus:outline-none ${taskSelectClasses(task.status)}`}
                                 >
@@ -1139,8 +1333,9 @@ export function DashboardPage() {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleDeleteTask(task)}
-                                  className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-[#E5E7EB] bg-white px-2.5 text-[12px] font-medium text-[#B91C1C] hover:border-[#FECACA] hover:bg-[#FEF2F2]"
+                                  disabled={mutating}
+                                  onClick={() => void handleDeleteTask(task)}
+                                  className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border border-[#E5E7EB] bg-white px-2.5 text-[12px] font-medium text-[#B91C1C] hover:border-[#FECACA] hover:bg-[#FEF2F2] disabled:opacity-50"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                   Delete
@@ -1213,10 +1408,9 @@ export function DashboardPage() {
                   </span>
                   <button
                     type="button"
-                    onClick={() =>
-                      approvalMetrics.readyItems.forEach((item) => approveItem(item.id))
-                    }
-                    className="inline-flex h-8 items-center gap-1.5 rounded-[6px] bg-[#1F4FD8] px-3 text-[12px] font-semibold text-white hover:bg-[#1A42B8]"
+                    disabled={mutating}
+                    onClick={() => void handleApproveReadyAll()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-[6px] bg-[#1F4FD8] px-3 text-[12px] font-semibold text-white hover:bg-[#1A42B8] disabled:opacity-60"
                   >
                     <Check className="h-3.5 w-3.5" />
                     Approve ready
@@ -1234,7 +1428,7 @@ export function DashboardPage() {
                 <div className="flex shrink-0 items-center gap-3">
                   <button
                     type="button"
-                    onClick={handleUndoApprove}
+                    onClick={() => void handleUndoApprove()}
                     className="inline-flex items-center gap-1 font-semibold text-[#1F4FD8] hover:underline"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
@@ -1253,7 +1447,15 @@ export function DashboardPage() {
             )}
 
             <div className="p-4">
-              {approvalMetrics.list.length === 0 ? (
+              {opsLoading ? (
+                <div className="py-10 text-center text-[13px] text-[#6B7280]">
+                  Loading approvals…
+                </div>
+              ) : opsError ? (
+                <div className="rounded-[6px] border border-[#FECACA] bg-[#FEF2F2] p-4 text-[13px] text-[#B91C1C]">
+                  {opsError}
+                </div>
+              ) : approvalMetrics.list.length === 0 ? (
                 <div className="flex flex-col items-center justify-center rounded-[6px] border border-dashed border-[#D1D5DB] px-4 py-10 text-center">
                   <CheckCircle2 className="h-7 w-7 text-[#16A34A]" />
                   <p className="mt-2 text-[14px] font-medium text-[#111827]">
@@ -1307,8 +1509,9 @@ export function DashboardPage() {
                           {item.status !== 'Approved' ? (
                             <button
                               type="button"
-                              onClick={() => handleApproveItem(item)}
-                              className="inline-flex h-9 items-center gap-1.5 rounded-[6px] bg-[#1F4FD8] px-3.5 text-[13px] font-semibold text-white hover:bg-[#1A42B8]"
+                              disabled={mutating}
+                              onClick={() => void handleApproveItem(item)}
+                              className="inline-flex h-9 items-center gap-1.5 rounded-[6px] bg-[#1F4FD8] px-3.5 text-[13px] font-semibold text-white hover:bg-[#1A42B8] disabled:opacity-60"
                             >
                               <Check className="h-4 w-4" />
                               Approve
@@ -1316,8 +1519,9 @@ export function DashboardPage() {
                           ) : (
                             <button
                               type="button"
-                              onClick={() => updateApprovalStatus(item.id, 'Waiting')}
-                              className="inline-flex h-9 items-center gap-1.5 rounded-[6px] border border-[#D1D5DB] bg-white px-3 text-[13px] font-medium text-[#374151] hover:bg-[#F3F4F6] hover:text-[#111827]"
+                              disabled={mutating}
+                              onClick={() => void handleUpdateApprovalStatus(item.id, 'Waiting')}
+                              className="inline-flex h-9 items-center gap-1.5 rounded-[6px] border border-[#D1D5DB] bg-white px-3 text-[13px] font-medium text-[#374151] hover:bg-[#F3F4F6] hover:text-[#111827] disabled:opacity-60"
                             >
                               <RotateCcw className="h-3.5 w-3.5" />
                               Undo approval
@@ -1433,14 +1637,15 @@ export function DashboardPage() {
             <button
               type="submit"
               form="task-form"
-              className="h-9 rounded-[6px] bg-[#1F4FD8] px-4 text-[13px] font-medium text-white hover:bg-[#1A42B8]"
+              disabled={mutating}
+              className="h-9 rounded-[6px] bg-[#1F4FD8] px-4 text-[13px] font-medium text-white hover:bg-[#1A42B8] disabled:opacity-60"
             >
-              {editingTaskId ? 'Save changes' : 'Add task'}
+              {mutating ? 'Saving…' : editingTaskId ? 'Save changes' : 'Add task'}
             </button>
           </>
         }
       >
-        <form id="task-form" onSubmit={handleSaveTask} className="space-y-3">
+        <form id="task-form" onSubmit={(e) => void handleSaveTask(e)} className="space-y-3">
           <div>
             <label htmlFor="task-title" className="block text-[13px] font-medium text-[#111827]">
               Task
@@ -1542,11 +1747,12 @@ export function DashboardPage() {
             {reviewApproval && reviewApproval.status !== 'Approved' && (
               <button
                 type="button"
+                disabled={mutating}
                 onClick={() => {
-                  handleApproveItem(reviewApproval);
+                  void handleApproveItem(reviewApproval);
                   setReviewApprovalId(null);
                 }}
-                className="inline-flex h-10 items-center gap-1.5 rounded-[6px] bg-[#1F4FD8] px-4 text-[13px] font-semibold text-white hover:bg-[#1A42B8]"
+                className="inline-flex h-10 items-center gap-1.5 rounded-[6px] bg-[#1F4FD8] px-4 text-[13px] font-semibold text-white hover:bg-[#1A42B8] disabled:opacity-60"
               >
                 <Check className="h-4 w-4" />
                 Approve now
@@ -1575,7 +1781,8 @@ export function DashboardPage() {
                   <button
                     key={status}
                     type="button"
-                    onClick={() => updateApprovalStatus(reviewApproval.id, status)}
+                    disabled={mutating}
+                    onClick={() => void handleUpdateApprovalStatus(reviewApproval.id, status)}
                     className={`h-9 rounded-[6px] border px-3 text-[13px] font-medium transition-colors ${
                       reviewApproval.status === status
                         ? 'border-[#1F4FD8] bg-[#EEF2FF] text-[#1F4FD8]'

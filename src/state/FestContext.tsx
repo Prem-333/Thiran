@@ -1,5 +1,22 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { INITIAL_STATE, WHAT_IF_SCENARIOS } from '../data/seed';
+import { fetchScheduleSlotsApi, type ApiScheduleSlot } from '../data/scheduleApi';
+import {
+  fetchBudgetApi,
+  fetchSponsorsApi,
+  fetchWhatIfApi,
+  type BudgetSummaryResponse,
+  type WhatIfStateResponse,
+} from '../data/financeApi';
+import { fetchFestSetup, type ApiVenue, type FestSetupBundle } from '../data/setupApi';
+import { fetchTasksAndApprovalsApi } from '../data/tasksApi';
+import { fetchRisksApi, fetchVendorsApi } from '../data/vendorsRisksApi';
+import {
+  fetchIncidentsApi,
+  fetchOrganiserVolunteersApi,
+  type OrganiserVolunteersResponse,
+} from '../data/volunteersApi';
+import { useAuth } from './AuthContext';
 import type {
   ApprovalItem,
   BlueprintVenue,
@@ -13,6 +30,7 @@ import type {
   RiskItem,
   RiskStatus,
   ScheduleSlot,
+  SponsorItem,
   TaskItem,
   VendorItem,
   VendorStatus,
@@ -111,6 +129,20 @@ interface FestContextValue {
   appendAssistantNote: (text: string) => void;
   clearChat: () => void;
 
+  // Backend sync helpers (Phase 3+)
+  syncSetupBundle: (bundle: FestSetupBundle) => void;
+  syncVenues: (venues: ApiVenue[]) => void;
+  syncScheduleSlots: (slots: ApiScheduleSlot[]) => void;
+  syncTasks: (tasks: TaskItem[]) => void;
+  syncApprovals: (approvals: ApprovalItem[]) => void;
+  syncVolunteersData: (data: OrganiserVolunteersResponse) => void;
+  syncIncidents: (incidents: IncidentReport[]) => void;
+  syncBudgetSummary: (summary: BudgetSummaryResponse) => void;
+  syncVendors: (vendors: VendorItem[]) => void;
+  syncRisks: (risks: RiskItem[]) => void;
+  syncSponsors: (sponsors: SponsorItem[]) => void;
+  syncWhatIfState: (data: WhatIfStateResponse) => void;
+
   // Reset
   resetAllData: () => void;
 }
@@ -129,6 +161,7 @@ function loadState(): FestState {
 }
 
 export function FestProvider({ children }: { children: ReactNode }) {
+  const { status: authStatus, activeFestId, activeRole } = useAuth();
   const [state, setState] = useState<FestState>(loadState);
   const [toast, setToast] = useState<{ message: string; tone: 'green' | 'amber' | 'red' | 'neutral' } | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
@@ -162,6 +195,258 @@ export function FestProvider({ children }: { children: ReactNode }) {
   };
 
   const dismissToast = () => setToast(null);
+
+  const mapApiVenuesToSetup = (venues: ApiVenue[]): BlueprintVenue[] =>
+    venues.map((v) => ({
+      id: v.id,
+      name: v.name,
+      type: v.type,
+      capacity: v.capacity,
+      exits: v.exits,
+      powerPoints: v.powerPoints,
+      x: v.x,
+      y: v.y,
+      w: v.w,
+      h: v.h,
+    }));
+
+  const mapApiVenuesToMap = (
+    venues: ApiVenue[],
+    prevMap: FestState['mapVenues']
+  ): FestState['mapVenues'] =>
+    venues.map((v) => {
+      const existing = prevMap.find((m) => m.id === v.id);
+      return {
+        id: v.id,
+        name: v.name,
+        type: v.type,
+        capacity: v.capacity,
+        exits: v.exits,
+        exitsDetail: v.exitsDetail || `${v.exits} exits`,
+        powerPoints: v.powerPointsDetail || `${v.powerPoints} points`,
+        status: v.status,
+        problemNote: v.problemNote ?? undefined,
+        currentEvent: existing?.currentEvent ?? 'No event scheduled',
+        eventTime: existing?.eventTime ?? '—',
+        teamLead: v.teamLeadName ?? existing?.teamLead ?? 'Unassigned',
+        teamLeadPhone: v.teamLeadPhone ?? existing?.teamLeadPhone ?? '—',
+        nextEvent: existing?.nextEvent ?? 'None',
+      };
+    });
+
+  const syncSetupBundle = useCallback((bundle: FestSetupBundle) => {
+    setState((prev) => ({
+      ...prev,
+      festDetails: {
+        name: bundle.festDetails.name,
+        type: bundle.festDetails.type,
+        startDate: bundle.festDetails.startDate,
+        endDate: bundle.festDetails.endDate,
+        expectedCrowd: bundle.festDetails.expectedCrowd,
+        totalBudget: bundle.festDetails.totalBudget,
+        backupReserveTarget: bundle.festDetails.backupReserveTarget,
+      },
+      setupDraftSavedAt: bundle.setupDraftSavedAt || prev.setupDraftSavedAt,
+      blueprintFileName: bundle.blueprintFileName,
+      priorities: bundle.priorities.map((p) => ({
+        id: p.id,
+        label: p.label,
+        description: p.description,
+      })),
+      activePlan: bundle.activePlan,
+      setupVenues: mapApiVenuesToSetup(bundle.venues),
+      mapVenues: mapApiVenuesToMap(bundle.venues, prev.mapVenues),
+    }));
+  }, []);
+
+  const syncVenues = useCallback((venues: ApiVenue[]) => {
+    setState((prev) => ({
+      ...prev,
+      setupVenues: mapApiVenuesToSetup(venues),
+      mapVenues: mapApiVenuesToMap(venues, prev.mapVenues),
+    }));
+  }, []);
+
+  const syncScheduleSlots = useCallback((slots: ApiScheduleSlot[]) => {
+    setState((prev) => ({
+      ...prev,
+      scheduleSlots: slots.map((s) => ({
+        id: s.id,
+        day: s.day,
+        venueId: s.venueId,
+        title: s.title,
+        kind: s.kind,
+        startHour: s.startHour,
+        endHour: s.endHour,
+        clash: s.clash,
+        clashReason: s.clashReason ?? undefined,
+      })),
+    }));
+  }, []);
+
+  const syncTasks = useCallback((tasks: TaskItem[]) => {
+    setState((prev) => ({
+      ...prev,
+      tasks,
+    }));
+  }, []);
+
+  const syncApprovals = useCallback((approvals: ApprovalItem[]) => {
+    setState((prev) => ({
+      ...prev,
+      approvals,
+    }));
+  }, []);
+
+  const syncVolunteersData = useCallback((data: OrganiserVolunteersResponse) => {
+    setState((prev) => ({
+      ...prev,
+      shifts: data.shifts.map((s) => ({
+        id: s.id,
+        day: s.day,
+        role: s.role,
+        venue: s.venueLabel,
+        timeRange: s.timeRange,
+        hours: s.hours,
+        assigned: s.assignedCount,
+        required: s.requiredCount,
+        teamLead: s.teamLeadName,
+        assignedVolunteers: s.assignedVolunteers.map((v) => v.name),
+      })),
+      teamLeads: data.teamLeads.map((l) => ({
+        id: l.id,
+        name: l.name,
+        area: l.area,
+        phone: l.phone,
+      })),
+      spareVolunteers: data.volunteers
+        .filter((v) => v.isSpare)
+        .map((v) => ({
+          id: v.id,
+          name: v.name,
+          year: v.year || '2nd year',
+          hoursUsed: v.hoursUsed,
+          preferredRole: v.preferredRole || 'General',
+        })),
+    }));
+  }, []);
+
+  const syncIncidents = useCallback((incidents: IncidentReport[]) => {
+    setState((prev) => ({
+      ...prev,
+      incidents,
+    }));
+  }, []);
+
+  const syncBudgetSummary = useCallback((summary: BudgetSummaryResponse) => {
+    setState((prev) => ({
+      ...prev,
+      activePlan: summary.activePlan,
+      budgetItems: summary.items,
+      festDetails: {
+        ...prev.festDetails,
+        totalBudget: summary.totalBudgetSetting,
+        backupReserveTarget: summary.backupReserveTarget,
+      },
+    }));
+  }, []);
+
+  const syncVendors = useCallback((vendors: VendorItem[]) => {
+    setState((prev) => ({
+      ...prev,
+      vendors,
+    }));
+  }, []);
+
+  const syncRisks = useCallback((risks: RiskItem[]) => {
+    setState((prev) => ({
+      ...prev,
+      risks,
+    }));
+  }, []);
+
+  const syncSponsors = useCallback((sponsors: SponsorItem[]) => {
+    setState((prev) => ({
+      ...prev,
+      sponsors,
+    }));
+  }, []);
+
+  const syncWhatIfState = useCallback((data: WhatIfStateResponse) => {
+    setState((prev) => ({
+      ...prev,
+      whatIfDecision: data.decision,
+      activeScenarioId: data.activeScenarioId || prev.activeScenarioId,
+    }));
+  }, []);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || activeRole !== 'organiser' || !activeFestId) {
+      return;
+    }
+    let cancelled = false;
+    void Promise.all([
+      fetchFestSetup(activeFestId),
+      fetchScheduleSlotsApi(activeFestId),
+      fetchTasksAndApprovalsApi(activeFestId),
+      fetchOrganiserVolunteersApi(activeFestId),
+      fetchIncidentsApi(activeFestId),
+      fetchBudgetApi(activeFestId),
+      fetchVendorsApi(activeFestId),
+      fetchRisksApi(activeFestId),
+      fetchSponsorsApi(activeFestId),
+      fetchWhatIfApi(activeFestId),
+    ])
+      .then(
+        ([
+          bundle,
+          scheduleRes,
+          tasksRes,
+          volRes,
+          incRes,
+          budgetRes,
+          vendorsRes,
+          risksRes,
+          sponsorsRes,
+          whatIfRes,
+        ]) => {
+          if (!cancelled) {
+            syncSetupBundle(bundle);
+            syncScheduleSlots(scheduleRes.slots);
+            syncTasks(tasksRes.tasks);
+            syncApprovals(tasksRes.approvals);
+            syncVolunteersData(volRes);
+            syncIncidents(incRes.incidents);
+            syncBudgetSummary(budgetRes);
+            syncVendors(vendorsRes.vendors);
+            syncRisks(risksRes.risks);
+            syncSponsors(sponsorsRes.sponsors);
+            syncWhatIfState(whatIfRes);
+          }
+        }
+      )
+      .catch(() => {
+        // Individual pages surface detailed loading/error states
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    authStatus,
+    activeRole,
+    activeFestId,
+    syncSetupBundle,
+    syncScheduleSlots,
+    syncTasks,
+    syncApprovals,
+    syncVolunteersData,
+    syncIncidents,
+    syncBudgetSummary,
+    syncVendors,
+    syncRisks,
+    syncSponsors,
+    syncWhatIfState,
+  ]);
 
   const nowTimeLabel = () =>
     new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
@@ -760,6 +1045,19 @@ export function FestProvider({ children }: { children: ReactNode }) {
       }));
       showToast('Incident marked resolved.', 'green');
     },
+
+    syncSetupBundle,
+    syncVenues,
+    syncScheduleSlots,
+    syncTasks,
+    syncApprovals,
+    syncVolunteersData,
+    syncIncidents,
+    syncBudgetSummary,
+    syncVendors,
+    syncRisks,
+    syncSponsors,
+    syncWhatIfState,
 
     resetAllData: () => {
       localStorage.removeItem(STORAGE_KEY);
