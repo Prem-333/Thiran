@@ -7,7 +7,6 @@ import {
   LayoutGrid,
   Map,
   Menu,
-  MessageSquare,
   RefreshCw,
   Settings,
   Smartphone,
@@ -41,7 +40,7 @@ const NAV_ITEMS = [
 ];
 
 export function AppShell({ title, headerRight, children, fullBleed = false }: AppShellProps) {
-  const { state, chatOpen, setChatOpen } = useFest();
+  const { state } = useFest();
   const location = useLocation();
   const isSetupActive = location.pathname.startsWith('/setup');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -58,13 +57,6 @@ export function AppShell({ title, headerRight, children, fullBleed = false }: Ap
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [mobileMenuOpen]);
-
-  const watchAlertCount =
-    state.vendors.filter((v) => v.status === 'Overdue').length +
-    state.tasks.filter((t) => t.status === 'Overdue').length +
-    state.approvals.filter((a) => a.status === 'Overdue').length +
-    state.incidents.filter((i) => i.status === 'Open').length +
-    state.sponsors.filter((s) => s.status === 'Withdrawn').length;
 
   const sidebarContent = (
     <>
@@ -202,26 +194,9 @@ export function AppShell({ title, headerRight, children, fullBleed = false }: Ap
             </h1>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-            {headerRight}
-            <button
-              type="button"
-              onClick={() => setChatOpen(!chatOpen)}
-              className={`inline-flex min-h-[44px] items-center gap-2 rounded-[6px] border px-3 text-[13px] font-medium transition-colors sm:min-h-[38px] ${
-                chatOpen
-                  ? 'border-[#1F4FD8] bg-[#EEF2FF] text-[#1F4FD8]'
-                  : 'border-[#D1D5DB] bg-white text-[#111827] hover:bg-[#F3F4F6]'
-              }`}
-            >
-              <MessageSquare className="h-4 w-4" strokeWidth={1.75} />
-              <span>Ask AI</span>
-              {watchAlertCount > 0 && (
-                <span className="rounded-[4px] bg-[#FEF2F2] px-1.5 py-0.5 text-[11px] font-semibold text-[#B91C1C] tabular-nums">
-                  {watchAlertCount}
-                </span>
-              )}
-            </button>
-          </div>
+          {headerRight && (
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3">{headerRight}</div>
+          )}
         </header>
 
         <main className={fullBleed ? 'flex-1' : 'flex-1 p-4 sm:p-6'}>{children}</main>
