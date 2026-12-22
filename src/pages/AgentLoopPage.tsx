@@ -1,5 +1,20 @@
 import { useState, type FormEvent } from 'react';
-import { AlertCircle, CheckCircle2, Pencil, RotateCcw, Trash2 } from 'lucide-react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Lock,
+  MapPin,
+  Pencil,
+  RotateCcw,
+  ShieldCheck,
+  Store,
+  Trash2,
+  Users,
+  Wallet,
+} from 'lucide-react';
 import { validateOption } from '../agent/rules';
 import {
   CASE_PRESETS,
@@ -13,6 +28,14 @@ import { StatusBadge } from '../components/StatusBadge';
 import { useFest } from '../state/FestContext';
 import type { ScheduleDay } from '../types/fest';
 import { APP_TODAY_LABEL, formatINR } from '../utils/format';
+
+const LOOP_STEPS = [
+  { num: 1, title: 'Watch', desc: 'Spot change or alert' },
+  { num: 2, title: 'Check', desc: 'Map affected data' },
+  { num: 3, title: 'Re-plan', desc: 'Validate against rules' },
+  { num: 4, title: 'Ask', desc: 'Accept, edit or reject' },
+  { num: 5, title: 'Update', desc: 'Sync views & draft' },
+];
 
 export function AgentLoopPage() {
   const {
@@ -28,7 +51,9 @@ export function AgentLoopPage() {
   } = useFest();
 
   const [selectedCaseId, setSelectedCaseId] = useState<AgentCaseId>('vendor-cancels');
-  const [selectedOptionByCase, setSelectedOptionByCase] = useState<Partial<Record<AgentCaseId, string>>>({});
+  const [selectedOptionByCase, setSelectedOptionByCase] = useState<
+    Partial<Record<AgentCaseId, string>>
+  >({});
   const [isEditingPlan, setIsEditingPlan] = useState(false);
   const [editedQuote, setEditedQuote] = useState(178000);
   const [editedCoverCost, setEditedCoverCost] = useState(25000);
@@ -58,14 +83,20 @@ export function AgentLoopPage() {
 
   const currentDraft = draftMessages[selectedCaseId] ?? analysis.messageDraft;
 
-  // Live validation of edited values when Edit mode is active
+  // Live budget metrics for purposeful Reserve / Protection visuals
   const stageAmt =
     state.budgetItems.find((b) => b.id === 'stage')?.amounts[state.activePlan] ?? 160000;
+  const reserveAmt =
+    state.budgetItems.find((b) => b.id === 'reserve')?.amounts[state.activePlan] ?? 0;
+  const securityAmt =
+    state.budgetItems.find((b) => b.id === 'security')?.amounts[state.activePlan] ?? 80000;
+
+  // Live validation of edited values when Edit mode is active
   const editValidation =
     selectedCaseId === 'vendor-cancels'
       ? validateOption(
           {
-            ...(activeEval.option),
+            ...activeEval.option,
             vendorQuote: editedQuote,
             extraCostFromReserve: Math.max(0, editedQuote - stageAmt),
           },
@@ -74,14 +105,30 @@ export function AgentLoopPage() {
       : selectedCaseId === 'rain-forecast'
       ? validateOption(
           {
-            ...(activeEval.option),
+            ...activeEval.option,
             extraCostFromReserve: editedCoverCost,
           },
           state
         )
       : { passes: true, violations: [] };
 
-  const canAccept = !analysis.alreadyApplied && activeEval.passes && (!isEditingPlan || editValidation.passes);
+  const canAccept =
+    !analysis.alreadyApplied && activeEval.passes && (!isEditingPlan || editValidation.passes);
+
+  const plannedReserveDraw =
+    selectedCaseId === 'vendor-cancels'
+      ? isEditingPlan
+        ? Math.max(0, editedQuote - stageAmt)
+        : activeEval.option.extraCostFromReserve ?? 0
+      : selectedCaseId === 'rain-forecast'
+      ? isEditingPlan
+        ? editedCoverCost
+        : activeEval.option.extraCostFromReserve ?? 0
+      : 0;
+
+  const reserveAfter = Math.max(0, reserveAmt - plannedReserveDraw);
+  const reserveDrawPct =
+    reserveAmt > 0 ? Math.min(100, Math.round((plannedReserveDraw / reserveAmt) * 100)) : 0;
 
   // Live Deadline & Incident Alerts (Watch)
   const overdueVendors = state.vendors.filter((v) => v.status === 'Overdue');
@@ -93,22 +140,26 @@ export function AgentLoopPage() {
   const watchAlerts = [
     ...withdrawnSponsors.map((s) => ({
       id: `sw-${s.id}`,
-      text: `Sponsor withdrew: ${s.name} (${formatINR(s.promised)} shortfall)`,
+      kind: 'Sponsor withdrew',
+      text: `${s.name} (${formatINR(s.promised)} shortfall)`,
       targetCase: 'sponsor-withdraws' as AgentCaseId,
     })),
     ...overdueVendors.map((v) => ({
       id: `dv-${v.id}`,
-      text: `Vendor quote overdue: ${v.name} (deadline ${v.deadline})`,
+      kind: 'Vendor overdue',
+      text: `${v.name} (deadline ${v.deadline})`,
       targetCase: 'vendor-cancels' as AgentCaseId,
     })),
     ...overdueTasks.map((t) => ({
       id: `dt-${t.id}`,
-      text: `Task overdue: ${t.title} (${t.owner})`,
+      kind: 'Task overdue',
+      text: `${t.title} (${t.owner})`,
       targetCase: 'vendor-cancels' as AgentCaseId,
     })),
     ...overdueApprovals.map((a) => ({
       id: `da-${a.id}`,
-      text: `Approval overdue: ${a.title} (${a.amountOrType})`,
+      kind: 'Approval overdue',
+      text: `${a.title} (${a.amountOrType})`,
       targetCase: 'sponsor-withdraws' as AgentCaseId,
     })),
   ];
@@ -128,6 +179,7 @@ export function AgentLoopPage() {
   };
 
   const eqConflicts = state.equipmentBookings.filter((e) => isEquipmentDoubleBooked(e.id)).length;
+  const totalAlerts = watchAlerts.length + openIncidents.length;
 
   const handleSelectCase = (id: AgentCaseId) => {
     setSelectedCaseId(id);
@@ -180,87 +232,173 @@ export function AgentLoopPage() {
     setIsEditingPlan(false);
   };
 
+  const activeLoopStep = analysis.alreadyApplied ? 5 : 4;
+
   return (
     <AppShell
       title="Re-plan & Watch"
       headerRight={
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           <span className="text-[13px] text-[#6B7280] tabular-nums">{APP_TODAY_LABEL}</span>
           <StatusBadge
-            label={`${watchAlerts.length + openIncidents.length} watch alert${watchAlerts.length + openIncidents.length === 1 ? '' : 's'}`}
-            tone={watchAlerts.length + openIncidents.length > 0 ? 'red' : 'green'}
+            label={`${totalAlerts} alert${totalAlerts === 1 ? '' : 's'}`}
+            tone={totalAlerts > 0 ? 'red' : 'green'}
           />
           {eqConflicts > 0 && <StatusBadge label="Equipment clash" tone="red" />}
         </div>
       }
     >
       <div className="space-y-4">
-        {/* Deadline Alerts & Live Volunteer Incident Strip */}
-        {(watchAlerts.length > 0 || openIncidents.length > 0) && (
-          <section className="rounded-[6px] border border-[#FECACA] bg-[#FEF2F2] px-4 py-3">
-            <div className="flex items-center gap-2 text-[13px] font-semibold text-[#B91C1C]">
-              <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-              <span>
-                Watch: {watchAlerts.length + openIncidents.length} active alerts detected
+        {/* 5-Step Agent Loop Bar */}
+        <section
+          aria-label="Agent loop workflow"
+          className="grid grid-cols-2 gap-2 rounded-[6px] border border-[#E5E7EB] bg-white p-3 sm:grid-cols-5"
+        >
+          {LOOP_STEPS.map((step) => {
+            const done = step.num < activeLoopStep || analysis.alreadyApplied;
+            const current = !analysis.alreadyApplied && step.num === activeLoopStep;
+            return (
+              <div
+                key={step.num}
+                className={`flex items-center gap-2.5 rounded-[6px] border px-3 py-2 ${
+                  current
+                    ? 'border-[#1F4FD8] bg-[#EEF2FF]/70'
+                    : done
+                    ? 'border-[#BBF7D0] bg-[#F0FDF4]/50'
+                    : 'border-[#E5E7EB] bg-[#F7F8FA]'
+                }`}
+              >
+                <span
+                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums ${
+                    done
+                      ? 'bg-[#166534] text-white'
+                      : current
+                      ? 'bg-[#1F4FD8] text-white'
+                      : 'border border-[#D1D5DB] bg-white text-[#4B5563]'
+                  }`}
+                >
+                  {done ? <Check className="h-3.5 w-3.5" strokeWidth={2.5} /> : step.num}
+                </span>
+                <div className="min-w-0">
+                  <div className="truncate text-[12px] font-semibold text-[#111827]">
+                    {step.title}
+                  </div>
+                  <div className="truncate text-[11px] text-[#6B7280]">{step.desc}</div>
+                </div>
+              </div>
+            );
+          })}
+        </section>
+
+        {/* Watch Alert Center (Deadlines + Mobile Incidents) */}
+        {totalAlerts > 0 ? (
+          <section className="overflow-hidden rounded-[6px] border border-[#FECACA] bg-white">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#FECACA] bg-[#FEF2F2] px-4 py-2.5">
+              <div className="flex items-center gap-2 text-[13px] font-semibold text-[#B91C1C]">
+                <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                <span>Watch detected {totalAlerts} urgent items</span>
+              </div>
+              <span className="text-[12px] text-[#7F1D1D]">
+                Click Check & re-plan on any alert to evaluate options
               </span>
             </div>
-            <ul className="mt-2 space-y-1.5 text-[12px] text-[#7F1D1D]">
+
+            <div className="grid grid-cols-1 gap-2 p-3 md:grid-cols-2">
               {openIncidents.map((inc) => (
-                <li key={inc.id} className="flex flex-wrap items-center justify-between gap-2">
-                  <span>
-                    • <strong>Mobile incident ({inc.reportedAt}):</strong> {inc.category} at{' '}
-                    {inc.venue} — {inc.note} ({inc.reporter})
-                  </span>
+                <div
+                  key={inc.id}
+                  className="flex items-center justify-between gap-3 rounded-[6px] border border-[#E5E7EB] border-l-4 border-l-[#DC2626] bg-[#FEF2F2]/35 px-3 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <StatusBadge label="Mobile incident" tone="red" />
+                      <span className="text-[11px] text-[#6B7280] tabular-nums">
+                        {inc.reportedAt} · {inc.venue}
+                      </span>
+                    </div>
+                    <p className="mt-1 truncate text-[13px] font-medium text-[#111827]">
+                      {inc.category}: {inc.note}
+                    </p>
+                  </div>
                   <button
                     type="button"
                     onClick={() => resolveIncident(inc.id)}
-                    className="font-medium text-[#B91C1C] underline hover:no-underline"
+                    className="h-8 shrink-0 rounded-[6px] border border-[#D1D5DB] bg-white px-2.5 text-[12px] font-medium text-[#111827] hover:bg-[#F3F4F6]"
                   >
-                    Mark resolved
+                    Resolve
                   </button>
-                </li>
+                </div>
               ))}
+
               {watchAlerts.map((a) => (
-                <li key={a.id} className="flex flex-wrap items-center justify-between gap-2">
-                  <span>• {a.text}</span>
+                <div
+                  key={a.id}
+                  className="flex items-center justify-between gap-3 rounded-[6px] border border-[#E5E7EB] border-l-4 border-l-[#DC2626] bg-[#FEF2F2]/25 px-3 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-[#B91C1C]">
+                      {a.kind}
+                    </span>
+                    <p className="mt-0.5 truncate text-[13px] font-medium text-[#111827]">
+                      {a.text}
+                    </p>
+                  </div>
                   <button
                     type="button"
                     onClick={() => handleSelectCase(a.targetCase)}
-                    className="font-medium text-[#B91C1C] underline hover:no-underline"
+                    className="h-8 shrink-0 rounded-[6px] border border-[#FECACA] bg-white px-2.5 text-[12px] font-medium text-[#B91C1C] hover:bg-[#FEF2F2]"
                   >
                     Check & re-plan
                   </button>
-                </li>
+                </div>
               ))}
-            </ul>
+            </div>
           </section>
+        ) : (
+          <div className="flex items-center gap-2 rounded-[6px] border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-2.5 text-[13px] font-medium text-[#166534]">
+            <CheckCircle2 className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+            <span>Watch: All vendor deadlines, tasks, approvals, and mobile incidents are clear.</span>
+          </div>
         )}
 
-        {/* Step 1: Watch — Report or Pick Change */}
+        {/* Step 1: Watch — Report or Pick Disruption */}
         <section className="rounded-[6px] border border-[#E5E7EB] bg-white p-4">
-          <h2 className="text-[14px] font-semibold text-[#111827]">1. Watch — Report a change</h2>
-          <p className="mt-0.5 text-[12px] text-[#6B7280]">
-            Report a disruption or pick a case to run Check → Re-plan → Ask → Update against live
-            fest data.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[14px] font-semibold text-[#111827]">
+                1. Watch — Report a change
+              </h2>
+              <p className="mt-0.5 text-[12px] text-[#6B7280]">
+                Type a disruption or select a scenario below to check all impacted modules against
+                hard rules.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setChatOpen(true)}
+              className="h-8 rounded-[6px] border border-[#D1D5DB] bg-white px-3 text-[12px] font-medium text-[#111827] hover:bg-[#F3F4F6]"
+            >
+              Open AI Chat
+            </button>
+          </div>
 
           <form onSubmit={handleReportSubmit} className="mt-3 flex flex-wrap gap-2">
             <input
               type="text"
-              placeholder='Report change (e.g. "rain expected", "vendor cancelled", "sponsor withdrew")...'
+              placeholder='Report change (e.g. "rain expected", "vendor cancelled", "sponsor withdrew") or ask any question...'
               value={reportText}
               onChange={(e) => setReportText(e.target.value)}
               className="h-9 min-w-[240px] flex-1 rounded-[6px] border border-[#D1D5DB] bg-white px-3 text-[13px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#1F4FD8] focus:outline-none"
             />
             <button
               type="submit"
-              className="h-9 rounded-[6px] border border-[#D1D5DB] bg-white px-4 text-[13px] font-medium text-[#111827] hover:bg-[#F3F4F6]"
+              className="h-9 rounded-[6px] bg-[#1F4FD8] px-4 text-[13px] font-medium text-white hover:bg-[#1A42B8]"
             >
               Run Watch
             </button>
           </form>
 
-          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             {CASE_PRESETS.map((c) => {
               const active = c.id === selectedCaseId;
               return (
@@ -270,18 +408,21 @@ export function AgentLoopPage() {
                   onClick={() => handleSelectCase(c.id)}
                   className={`rounded-[6px] border px-3.5 py-2.5 text-left transition-colors ${
                     active
-                      ? 'border-[#1F4FD8] bg-[#EEF2FF]'
+                      ? 'border-2 border-[#1F4FD8] bg-[#EEF2FF]/70'
                       : 'border-[#D1D5DB] bg-white hover:bg-[#F7F8FA]'
                   }`}
                 >
-                  <div
-                    className={`text-[13px] font-semibold ${
-                      active ? 'text-[#1F4FD8]' : 'text-[#111827]'
-                    }`}
-                  >
-                    {c.label}
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`text-[13px] font-semibold ${
+                        active ? 'text-[#1F4FD8]' : 'text-[#111827]'
+                      }`}
+                    >
+                      {c.label}
+                    </span>
+                    {active && <StatusBadge label="Active" tone="neutral" />}
                   </div>
-                  <div className="mt-0.5 text-[12px] text-[#6B7280]">{c.shortTrigger}</div>
+                  <div className="mt-1 text-[12px] text-[#6B7280]">{c.shortTrigger}</div>
                 </button>
               );
             })}
@@ -290,38 +431,191 @@ export function AgentLoopPage() {
 
         {/* Step 2 & 3: Check & Re-plan */}
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-          {/* Step 2: Check (Live State) */}
-          <section className="rounded-[6px] border border-[#E5E7EB] bg-white p-4 xl:col-span-5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-[14px] font-semibold text-[#111827]">
-                2. Check — Everything affected
-              </h2>
-              {analysis.alreadyApplied && <StatusBadge label="Applied" tone="green" />}
+          {/* Step 2: Check (Live State + Reserve Balance Meter) */}
+          <section className="flex flex-col justify-between rounded-[6px] border border-[#E5E7EB] bg-white p-4 xl:col-span-5">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[14px] font-semibold text-[#111827]">
+                  2. Check — Everything affected
+                </h2>
+                {analysis.alreadyApplied && <StatusBadge label="Applied" tone="green" />}
+              </div>
+
+              <dl className="mt-3 divide-y divide-[#E5E7EB] text-[13px]">
+                {(
+                  [
+                    { label: 'Money', text: analysis.affected.money, icon: Wallet },
+                    { label: 'Venues', text: analysis.affected.venues, icon: MapPin },
+                    { label: 'Vendors', text: analysis.affected.vendors, icon: Store },
+                    { label: 'Volunteers', text: analysis.affected.volunteers, icon: Users },
+                    { label: 'Timings', text: analysis.affected.timings, icon: Clock },
+                  ] as const
+                ).map(({ label, text, icon: Icon }) => (
+                  <div key={label} className="flex items-start gap-2.5 py-2.5">
+                    <Icon className="mt-0.5 h-4 w-4 shrink-0 text-[#6B7280]" strokeWidth={1.75} />
+                    <div className="min-w-0">
+                      <dt className="text-[11px] font-semibold uppercase tracking-wide text-[#6B7280]">
+                        {label}
+                      </dt>
+                      <dd className="mt-0.5 text-[#111827] tabular-nums">{text}</dd>
+                    </div>
+                  </div>
+                ))}
+              </dl>
             </div>
-            <dl className="mt-3 divide-y divide-[#E5E7EB] text-[13px]">
-              {(
-                [
-                  ['Money', analysis.affected.money],
-                  ['Venues', analysis.affected.venues],
-                  ['Vendors', analysis.affected.vendors],
-                  ['Volunteers', analysis.affected.volunteers],
-                  ['Timings', analysis.affected.timings],
-                ] as const
-              ).map(([label, text]) => (
-                <div key={label} className="py-2.5">
-                  <dt className="text-[12px] font-medium text-[#6B7280]">{label}</dt>
-                  <dd className="mt-0.5 text-[#111827] tabular-nums">{text}</dd>
-                </div>
-              ))}
-            </dl>
+
+            {/* Purposeful Visual: Reserve & Safety Balance Meter */}
+            <div className="mt-4 rounded-[6px] border border-[#E5E7EB] bg-[#F7F8FA] p-3">
+              <div className="flex items-center justify-between text-[12px]">
+                <span className="font-semibold text-[#111827]">Reserve impact</span>
+                <span className="text-[#4B5563] tabular-nums">
+                  {formatINR(reserveAfter)} left of {formatINR(reserveAmt)}
+                </span>
+              </div>
+              <div className="mt-2 flex h-2.5 w-full overflow-hidden rounded-[4px] bg-[#E5E7EB]">
+                {plannedReserveDraw > 0 && (
+                  <div
+                    className="h-full bg-[#D97706]"
+                    style={{ width: `${reserveDrawPct}%` }}
+                    title={`Allocated: ${formatINR(plannedReserveDraw)}`}
+                  />
+                )}
+                <div
+                  className="h-full bg-[#16A34A]"
+                  style={{ width: `${Math.max(0, 100 - reserveDrawPct)}%` }}
+                  title={`Remaining Reserve: ${formatINR(reserveAfter)}`}
+                />
+              </div>
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#4B5563] tabular-nums">
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2 w-2 rounded-[2px] bg-[#D97706]" />
+                  Draw: {formatINR(plannedReserveDraw)}
+                </span>
+                <span className="inline-flex items-center gap-1 font-medium text-[#166534]">
+                  <Lock className="h-3 w-3" strokeWidth={2} />
+                  Safety floor locked: {formatINR(securityAmt)}
+                </span>
+              </div>
+            </div>
           </section>
 
-          {/* Step 3: Re-plan with Hard Rules & Retry Trace */}
+          {/* Step 3: Re-plan with Hard Rules, Retry Log & Case Visual */}
           <section className="rounded-[6px] border border-[#E5E7EB] bg-white p-4 xl:col-span-7">
-            <h2 className="text-[14px] font-semibold text-[#111827]">
-              3. Re-plan — Rule-checked options & trade-offs
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-[14px] font-semibold text-[#111827]">
+                3. Re-plan — Rule-checked options & trade-offs
+              </h2>
+              <span className="inline-flex items-center gap-1 text-[12px] text-[#4B5563]">
+                <ShieldCheck className="h-4 w-4 text-[#166534]" strokeWidth={1.75} />
+                <span>5 hard rules active</span>
+              </span>
+            </div>
 
+            {/* Purposeful Case Visual: only where it clarifies the physical/time constraint */}
+            {selectedCaseId === 'vendor-cancels' && (
+              <div className="mt-3 rounded-[6px] border border-[#E5E7EB] bg-[#F7F8FA] p-3">
+                <div className="flex items-center justify-between text-[12px]">
+                  <span className="font-semibold text-[#111827]">
+                    Arrival vs 9:00 AM setup deadline
+                  </span>
+                  <span className="text-[#6B7280] tabular-nums">8:00 AM – 11:00 AM</span>
+                </div>
+                <div className="relative mt-2.5 h-16 rounded-[4px] border border-[#E5E7EB] bg-white px-3 py-2">
+                  {/* 9:00 AM vertical setup cutoff (33% of 8:00-11:00) */}
+                  <div
+                    className="absolute bottom-0 top-0 border-l-2 border-dashed border-[#DC2626]"
+                    style={{ left: '33.3%' }}
+                  >
+                    <span className="ml-1 bg-white px-1 text-[10px] font-semibold text-[#B91C1C]">
+                      9:00 AM Setup starts
+                    </span>
+                  </div>
+                  <div className="mt-4 grid grid-cols-3 gap-2 text-[11px] tabular-nums">
+                    <div className="rounded-[4px] border border-[#BBF7D0] bg-[#F0FDF4] px-2 py-0.5 text-[#166534]">
+                      8:15 AM · AudioCraft
+                    </div>
+                    <div className="rounded-[4px] border border-[#BBF7D0] bg-[#F0FDF4] px-2 py-0.5 text-[#166534]">
+                      8:30 AM · SoundWave
+                    </div>
+                    <div className="rounded-[4px] border border-[#FECACA] bg-[#FEF2F2] px-2 py-0.5 text-[#B91C1C]">
+                      10:30 AM · Metro (Late)
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {selectedCaseId === 'rain-forecast' && (
+              <div className="mt-3 rounded-[6px] border border-[#E5E7EB] bg-[#F7F8FA] p-3">
+                <div className="flex items-center justify-between text-[12px]">
+                  <span className="font-semibold text-[#111827]">
+                    Venue capacity vs 2,000 concert crowd
+                  </span>
+                  <span className="text-[#6B7280] tabular-nums">Rule: never exceed capacity</span>
+                </div>
+                <div className="mt-2.5 space-y-2 text-[12px] tabular-nums">
+                  <div>
+                    <div className="flex justify-between">
+                      <span className="font-medium text-[#111827]">Main Ground (Outdoor)</span>
+                      <span className="font-medium text-[#166534]">2,000 / 2,000 cap (Fits)</span>
+                    </div>
+                    <div className="mt-1 h-2 w-full rounded-[3px] bg-[#E5E7EB]">
+                      <div className="h-full w-full rounded-[3px] bg-[#16A34A]" />
+                    </div>
+                  </div>
+                  <div>
+                    <div className="flex justify-between">
+                      <span className="font-medium text-[#111827]">Auditorium (Indoor)</span>
+                      <span className="font-medium text-[#B91C1C]">
+                        2,000 / 600 cap (+1,400 overflow)
+                      </span>
+                    </div>
+                    <div className="mt-1 flex h-2 w-full overflow-hidden rounded-[3px] bg-[#E5E7EB]">
+                      <div className="h-full w-[30%] bg-[#DC2626]" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {selectedCaseId === 'sponsor-withdraws' && (
+              <div className="mt-3 rounded-[6px] border border-[#E5E7EB] bg-[#F7F8FA] p-3">
+                <div className="flex items-center justify-between text-[12px]">
+                  <span className="font-semibold text-[#111827]">
+                    Budget rebalance (₹8,00,000 to ₹6,00,000)
+                  </span>
+                  <span className="font-medium text-[#166534] tabular-nums">
+                    Security & Reserve 100% locked
+                  </span>
+                </div>
+                <div className="mt-2.5 grid grid-cols-7 gap-1.5 text-center text-[11px] tabular-nums">
+                  {[
+                    { name: 'Artists', pct: 67, amt: '1.6L', locked: false },
+                    { name: 'Stage', pct: 75, amt: '1.2L', locked: false },
+                    { name: 'Food', pct: 70, amt: '0.7L', locked: false },
+                    { name: 'Safety', pct: 100, amt: '0.8L', locked: true },
+                    { name: 'Mktg', pct: 50, amt: '0.3L', locked: false },
+                    { name: 'Logis.', pct: 75, amt: '0.6L', locked: false },
+                    { name: 'Resv.', pct: 100, amt: '0.8L', locked: true },
+                  ].map((col) => (
+                    <div key={col.name} className="rounded-[4px] border border-[#E5E7EB] bg-white p-1.5">
+                      <div className="mx-auto flex h-10 w-3 items-end rounded-[2px] bg-[#E5E7EB]">
+                        <div
+                          className={`w-full rounded-[2px] ${
+                            col.locked ? 'bg-[#16A34A]' : 'bg-[#1F4FD8]'
+                          }`}
+                          style={{ height: `${col.pct}%` }}
+                        />
+                      </div>
+                      <div className="mt-1 font-medium text-[#111827]">{col.amt}</div>
+                      <div className="text-[10px] text-[#6B7280]">{col.name}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Rule check & retry log */}
             <div className="mt-3 rounded-[6px] border border-[#E5E7EB] bg-[#F7F8FA] p-3">
               <div className="text-[11px] font-semibold uppercase tracking-wide text-[#6B7280]">
                 Rule check & retry log
@@ -408,7 +702,7 @@ export function AgentLoopPage() {
               </h2>
               <p className="mt-0.5 text-[12px] text-[#6B7280]">
                 Selected: <strong className="text-[#111827]">{activeEval.option.title}</strong> ·
-                To: {analysis.messageRecipient}
+                Message recipient: {analysis.messageRecipient}
               </p>
             </div>
             {(selectedCaseId === 'vendor-cancels' || selectedCaseId === 'rain-forecast') &&
@@ -424,7 +718,6 @@ export function AgentLoopPage() {
               )}
           </div>
 
-          {/* Live Rule-Checked Edit Form */}
           {isEditingPlan && (
             <div className="mt-3 rounded-[6px] border border-[#D1D5DB] bg-[#F7F8FA] p-3">
               {selectedCaseId === 'vendor-cancels' && (
@@ -504,9 +797,10 @@ export function AgentLoopPage() {
               <button
                 type="button"
                 onClick={handleCopyDraft}
-                className="h-9 rounded-[6px] border border-[#D1D5DB] bg-white px-3.5 text-[13px] font-medium text-[#111827] hover:bg-[#F3F4F6]"
+                className="inline-flex h-9 items-center gap-1.5 rounded-[6px] border border-[#D1D5DB] bg-white px-3.5 text-[13px] font-medium text-[#111827] hover:bg-[#F3F4F6]"
               >
-                Copy message
+                <Copy className="h-3.5 w-3.5" />
+                <span>Copy message</span>
               </button>
               <button
                 type="button"
@@ -556,6 +850,7 @@ export function AgentLoopPage() {
                 }`}
               >
                 Shared equipment tracker ({state.equipmentBookings.length})
+                {eqConflicts > 0 ? ` · ${eqConflicts} clash` : ''}
               </button>
             </div>
 
@@ -620,52 +915,92 @@ export function AgentLoopPage() {
               </table>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-[13px]">
-                <thead>
-                  <tr className="border-b border-[#E5E7EB] bg-[#F7F8FA] text-[12px] font-medium text-[#4B5563]">
-                    <th className="px-4 py-2.5">Equipment</th>
-                    <th className="px-3 py-2.5">Venue</th>
-                    <th className="px-3 py-2.5 whitespace-nowrap">Day & time</th>
-                    <th className="px-3 py-2.5">Owner</th>
-                    <th className="px-3 py-2.5">Status</th>
-                    <th className="px-4 py-2.5 text-right">Remove</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E5E7EB]">
+            <div>
+              {/* Compact Day 1 equipment timeline bar highlighting overlaps */}
+              <div className="border-b border-[#E5E7EB] bg-[#F7F8FA] px-4 py-3">
+                <div className="flex items-center justify-between text-[12px]">
+                  <span className="font-semibold text-[#111827]">
+                    Equipment timeline (9 AM – 9 PM)
+                  </span>
+                  <span className="text-[#6B7280]">
+                    Overlapping bars in red indicate double-booked gear
+                  </span>
+                </div>
+                <div className="mt-2 space-y-1.5">
                   {state.equipmentBookings.map((eq) => {
                     const conflict = isEquipmentDoubleBooked(eq.id);
+                    const leftPct = ((eq.startHour - 9) / 12) * 100;
+                    const widthPct = ((eq.endHour - eq.startHour) / 12) * 100;
                     return (
-                      <tr key={eq.id} className="hover:bg-[#F7F8FA]">
-                        <td className="px-4 py-3 font-semibold text-[#111827]">
-                          {eq.equipmentName}
-                        </td>
-                        <td className="px-3 py-3 text-[#4B5563]">{eq.venue}</td>
-                        <td className="px-3 py-3 whitespace-nowrap text-[#4B5563] tabular-nums">
-                          Day {eq.day} · {eq.startHour}:00 – {eq.endHour}:00
-                        </td>
-                        <td className="px-3 py-3 text-[#4B5563]">{eq.owner}</td>
-                        <td className="px-3 py-3">
-                          <StatusBadge
-                            label={conflict ? 'Double-booked' : 'Reserved'}
-                            tone={conflict ? 'red' : 'green'}
-                          />
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <button
-                            type="button"
-                            aria-label={`Remove ${eq.equipmentName}`}
-                            onClick={() => deleteEquipmentBooking(eq.id)}
-                            className="rounded p-1 text-[#6B7280] hover:bg-[#FEF2F2] hover:text-[#B91C1C]"
+                      <div key={eq.id} className="grid grid-cols-[170px_1fr] items-center gap-3">
+                        <span className="truncate text-[11px] font-medium text-[#374151]">
+                          {eq.equipmentName} ({eq.venue})
+                        </span>
+                        <div className="relative h-5 rounded-[4px] border border-[#E5E7EB] bg-white">
+                          <div
+                            style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                            className={`absolute bottom-0.5 top-0.5 flex items-center rounded-[3px] px-1.5 text-[10px] font-medium tabular-nums ${
+                              conflict
+                                ? 'border border-[#DC2626] bg-[#FEF2F2] text-[#B91C1C]'
+                                : 'border border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
+                            }`}
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </td>
-                      </tr>
+                            D{eq.day} {eq.startHour}:00–{eq.endHour}:00
+                          </div>
+                        </div>
+                      </div>
                     );
                   })}
-                </tbody>
-              </table>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-[13px]">
+                  <thead>
+                    <tr className="border-b border-[#E5E7EB] bg-[#F7F8FA] text-[12px] font-medium text-[#4B5563]">
+                      <th className="px-4 py-2.5">Equipment</th>
+                      <th className="px-3 py-2.5">Venue</th>
+                      <th className="px-3 py-2.5 whitespace-nowrap">Day & time</th>
+                      <th className="px-3 py-2.5">Owner</th>
+                      <th className="px-3 py-2.5">Status</th>
+                      <th className="px-4 py-2.5 text-right">Remove</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E5E7EB]">
+                    {state.equipmentBookings.map((eq) => {
+                      const conflict = isEquipmentDoubleBooked(eq.id);
+                      return (
+                        <tr key={eq.id} className="hover:bg-[#F7F8FA]">
+                          <td className="px-4 py-3 font-semibold text-[#111827]">
+                            {eq.equipmentName}
+                          </td>
+                          <td className="px-3 py-3 text-[#4B5563]">{eq.venue}</td>
+                          <td className="px-3 py-3 whitespace-nowrap text-[#4B5563] tabular-nums">
+                            Day {eq.day} · {eq.startHour}:00 – {eq.endHour}:00
+                          </td>
+                          <td className="px-3 py-3 text-[#4B5563]">{eq.owner}</td>
+                          <td className="px-3 py-3">
+                            <StatusBadge
+                              label={conflict ? 'Double-booked' : 'Reserved'}
+                              tone={conflict ? 'red' : 'green'}
+                            />
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <button
+                              type="button"
+                              aria-label={`Remove ${eq.equipmentName}`}
+                              onClick={() => deleteEquipmentBooking(eq.id)}
+                              className="rounded p-1 text-[#6B7280] hover:bg-[#FEF2F2] hover:text-[#B91C1C]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
         </section>
