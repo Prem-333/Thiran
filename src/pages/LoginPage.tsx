@@ -16,6 +16,23 @@ interface LocationState {
   from?: { pathname?: string };
 }
 
+const DEMO_ACCOUNTS = [
+  {
+    id: 'organiser',
+    buttonLabel: 'Sign in as Organiser',
+    detail: 'Aarav Sharma · Tarang 2027 admin',
+    email: 'aarav.sharma@college.edu',
+    password: 'FestPilot2027!',
+  },
+  {
+    id: 'volunteer',
+    buttonLabel: 'Sign in as Volunteer',
+    detail: 'Siddharth Rao · Mobile shifts view',
+    email: 'siddharth.rao@college.edu',
+    password: 'Volunteer2027!',
+  },
+] as const;
+
 export function LoginPage() {
   const { status, user, memberships, activeRole, login, signup, logout } = useAuth();
   const { showToast } = useFest();
@@ -152,6 +169,27 @@ export function LoginPage() {
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Could not reset password.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDemoSignIn = async (demoEmail: string, demoPassword: string, label: string) => {
+    if (submitting) return;
+    setEmail(demoEmail);
+    setPassword(demoPassword);
+    setError(null);
+    setSubmitting(true);
+    try {
+      const nextMemberships = await login(demoEmail, demoPassword);
+      showToast(`Signed in (${label}).`, 'green');
+      navigate(destinationForMemberships(nextMemberships), { replace: true });
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to sign in with demo account. Ensure API server and seed ran.'
       );
     } finally {
       setSubmitting(false);
@@ -485,6 +523,30 @@ export function LoginPage() {
                 >
                   {submitting ? 'Signing in…' : 'Sign in'}
                 </button>
+
+                <div className="border-t border-[#E5E7EB] pt-4">
+                  <div className="text-[12px] font-medium text-[#4B5563]">
+                    Quick demo sign-in
+                  </div>
+                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {DEMO_ACCOUNTS.map((acc) => (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        disabled={submitting}
+                        onClick={() =>
+                          void handleDemoSignIn(acc.email, acc.password, acc.buttonLabel)
+                        }
+                        className="flex min-h-[44px] flex-col items-start justify-center rounded-[6px] border border-[#D1D5DB] bg-[#F7F8FA] px-3 py-2 text-left transition-colors hover:border-[#1F4FD8] hover:bg-[#EEF2FF] disabled:opacity-60"
+                      >
+                        <span className="text-[13px] font-medium text-[#111827]">
+                          {acc.buttonLabel}
+                        </span>
+                        <span className="text-[11px] text-[#4B5563]">{acc.detail}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </form>
             )}
 
