@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { INITIAL_STATE, WHAT_IF_SCENARIOS } from '../data/seed';
 import type {
+  ApprovalItem,
   BlueprintVenue,
   BudgetLineItem,
   BudgetPlanId,
@@ -45,8 +46,12 @@ interface FestContextValue {
 
   // Dashboard
   addTask: (task: Omit<TaskItem, 'id'>) => void;
+  updateTask: (id: string, patch: Partial<Omit<TaskItem, 'id'>>) => void;
   toggleTaskDone: (id: string) => void;
+  deleteTask: (id: string) => void;
+  restoreTask: (task: TaskItem) => void;
   approveItem: (id: string) => void;
+  updateApprovalStatus: (id: string, status: ApprovalItem['status']) => void;
 
   // Budget
   setActivePlan: (plan: BudgetPlanId) => void;
@@ -247,6 +252,14 @@ export function FestProvider({ children }: { children: ReactNode }) {
       showToast('Task added.', 'green');
     },
 
+    updateTask: (id, patch) => {
+      setState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+      }));
+      showToast('Task updated.', 'green');
+    },
+
     toggleTaskDone: (id) =>
       setState((prev) => ({
         ...prev,
@@ -255,12 +268,39 @@ export function FestProvider({ children }: { children: ReactNode }) {
         ),
       })),
 
+    deleteTask: (id) => {
+      setState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.filter((t) => t.id !== id),
+      }));
+      showToast('Task deleted.', 'neutral');
+    },
+
+    restoreTask: (task) => {
+      setState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.some((t) => t.id === task.id) ? prev.tasks : [task, ...prev.tasks],
+      }));
+      showToast('Task restored.', 'green');
+    },
+
     approveItem: (id) => {
       setState((prev) => ({
         ...prev,
         approvals: prev.approvals.map((a) => (a.id === id ? { ...a, status: 'Approved' } : a)),
       }));
       showToast('Approval confirmed.', 'green');
+    },
+
+    updateApprovalStatus: (id, status) => {
+      setState((prev) => ({
+        ...prev,
+        approvals: prev.approvals.map((a) => (a.id === id ? { ...a, status } : a)),
+      }));
+      showToast(
+        status === 'Approved' ? 'Approval confirmed.' : `Approval moved to ${status}.`,
+        status === 'Approved' ? 'green' : status === 'Overdue' ? 'red' : 'amber'
+      );
     },
 
     setActivePlan: (plan) =>
