@@ -43,11 +43,15 @@ export function diffDaysInclusive(startIso: string, endIso: string): number {
   return Math.floor((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)) + 1;
 }
 
-export const APP_TODAY_ISO = '2026-12-22';
-export const APP_TODAY_LABEL = '22 Dec 2026';
+export const APP_TODAY_LABEL = new Date().toLocaleDateString('en-GB', {
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+});
 
 export function daysUntilFest(startIso: string): number {
-  const today = new Date(APP_TODAY_ISO + 'T00:00:00');
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const start = new Date(startIso + 'T00:00:00');
   if (Number.isNaN(start.getTime())) return 0;
   return Math.max(0, Math.round((start.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)));

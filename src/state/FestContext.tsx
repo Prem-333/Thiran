@@ -46,7 +46,6 @@ import {
 import type { AgentPlan } from '../agent/planner';
 import { applyDisruptionToState, applyPlanToState } from '../agent/executor';
 
-const STORAGE_KEY = 'festpilot_state_v1';
 const GEMINI_KEY_STORAGE = 'festpilot_gemini_key';
 
 interface FestContextValue {
@@ -162,20 +161,9 @@ interface FestContextValue {
 
 const FestContext = createContext<FestContextValue | null>(null);
 
-function loadState(): FestState {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return INITIAL_STATE;
-    const parsed = JSON.parse(raw) as Partial<FestState>;
-    return { ...INITIAL_STATE, ...parsed };
-  } catch {
-    return INITIAL_STATE;
-  }
-}
-
 export function FestProvider({ children }: { children: ReactNode }) {
   const { status: authStatus, activeFestId, activeRole } = useAuth();
-  const [state, setState] = useState<FestState>(loadState);
+  const [state, setState] = useState<FestState>(INITIAL_STATE);
   const [toast, setToast] = useState<{ message: string; tone: 'green' | 'amber' | 'red' | 'neutral' } | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatLoading, setChatLoading] = useState(false);
@@ -207,15 +195,6 @@ export function FestProvider({ children }: { children: ReactNode }) {
       // Ignore storage errors
     }
   };
-
-  useEffect(() => {
-    try {
-      const toStore = { ...state, blueprintImageUrl: state.blueprintImageUrl?.startsWith('blob:') ? null : state.blueprintImageUrl };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
-    } catch {
-      // Ignore storage quota errors cleanly
-    }
-  }, [state]);
 
   useEffect(() => {
     if (!toast) return;
@@ -976,9 +955,8 @@ export function FestProvider({ children }: { children: ReactNode }) {
     syncWhatIfState,
 
     resetAllData: () => {
-      localStorage.removeItem(STORAGE_KEY);
       setState(INITIAL_STATE);
-      showToast('Demo data reset.', 'neutral');
+      showToast('State reset.', 'neutral');
     },
 
     chatOpen,
