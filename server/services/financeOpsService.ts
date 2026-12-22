@@ -904,3 +904,147 @@ export function markSponsorWithdrawn(
   });
   return listSponsorsForOrganiser(db, userId, festId);
 }
+
+export function updateBudgetAllocations(
+  db: DatabaseSync,
+  userId: string,
+  festId: string,
+  input: {
+    plan?: BudgetPlanTier;
+    totalBudget?: number;
+    updates: Array<{ id?: string; category?: string; amount: number }>;
+  }
+): DbBudgetSummary {
+  requireOrganiser(db, userId, festId);
+
+  withImmediateTransaction(db, () => {
+    const fest = queryOne<{ active_plan: BudgetPlanTier }>(
+      db.prepare('SELECT active_plan FROM fests WHERE id = ?'),
+      festId
+    );
+    if (!fest) {
+      throw new HttpError(404, 'Fest not found.', 'NOT_FOUND');
+    }
+
+    const tier = input.plan ?? fest.active_plan;
+    if (tier !== 'save' && tier !== 'balanced' && tier !== 'big') {
+      throw new HttpError(400, 'Invalid budget plan tier.', 'VALIDATION_ERROR');
+    }
+
+    const planRow = queryOne<{ id: string }>(
+      db.prepare('SELECT id FROM budget_plans WHERE fest_id = ? AND tier = ?'),
+      festId,
+      tier
+    );
+    if (!planRow) {
+      throw new HttpError(404, 'Budget plan not found.', 'NOT_FOUND');
+    }
+
+    const items = queryAll<{ id: string; category: string }>(
+      db.prepare('SELECT id, category FROM budget_items WHERE fest_id = ?'),
+      festId
+    );
+
+    const upsertAlloc = db.prepare(
+      `INSERT INTO budget_plan_allocations (id, fest_id, budget_plan_id, budget_item_id, amount)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (budget_plan_id, budget_item_id) DO UPDATE SET amount = excluded.amount`
+    );
+
+    for (const upd of input.updates) {
+      if (!Number.isFinite(upd.amount) || upd.amount < 0) {
+        throw new HttpError(400, 'Allocation amount must be non-negative.', 'VALIDATION_ERROR');
+      }
+      const target = items.find((it) => {
+        if (upd.id && it.id === upd.id) return true;
+        if (upd.category && it.category.toLowerCase() === upd.category.trim().toLowerCase()) {
+          return true;
+        }
+        return false;
+      });
+      if (target) {
+        upsertAlloc.run(
+          `${planRow.id}-${target.id}`,
+          festId,
+          planRow.id,
+          target.id,
+          Math.round(upd.amount)
+        );
+      }
+    }
+
+    if (input.plan) {
+      db.prepare('UPDATE fests SET active_plan = ? WHERE id = ?').run(tier, festId);
+    }
+
+    if (input.totalBudget !== undefined && Number.isFinite(input.totalBudget) && input.totalBudget > 0) {
+      db.prepare('UPDATE fest_budget_settings SET total_budget = ? WHERE fest_id = ?').run(
+        Math.round(input.totalBudget),
+        festId
+      );
+    } else {
+      const sumRow = queryOne<{ total: number }>(
+        db.prepare(
+          'SELECT COALESCE(SUM(amount), 0) AS total FROM budget_plan_allocations WHERE fest_id = ? AND budget_plan_id = ?'
+        ),
+        festId,
+        planRow.id
+      );
+      if (sumRow && sumRow.total > 0) {
+        db.prepare('UPDATE fest_budget_settings SET total_budget = ? WHERE fest_id = ?').run(
+          sumRow.total,
+          festId
+        );
+      }
+    }
+  });
+
+  return getBudgetForOrganiser(db, userId, festId);
+}
+
+export function replaceVendor(
+  db: DatabaseSync,
+  userId: string,
+  festId: string,
+  vendorId: string,
+  input: { name?: string; quote?: number; status?: VendorStatus }
+) {
+  requireOrganiser(db, userId, festId);
+  const allowed: VendorStatus[] = ['Pending', 'Quoted', 'Confirmed', 'Overdue', 'Paid', 'Partial'];
+  if (input.status !== undefined && !allowed.includes(input.status)) {
+    throw new HttpError(400, 'Invalid vendor status.', 'VALIDATION_ERROR');
+  }
+
+  withImmediateTransaction(db, () => {
+    const existing = queryOne<{
+      id: string;
+      name: string;
+      quote: number;
+      status: VendorStatus;
+    }>(
+      db.prepare('SELECT id, name, quote, status FROM vendors WHERE id = ? AND fest_id = ?'),
+      vendorId,
+      festId
+    );
+    if (!existing) {
+      throw new HttpError(404, 'Vendor not found.', 'NOT_FOUND');
+    }
+
+    const nextName = input.name !== undefined && input.name.trim() ? input.name.trim() : existing.name;
+    const nextQuote =
+      input.quote !== undefined && Number.isFinite(input.quote) && input.quote >= 0
+        ? Math.round(input.quote)
+        : existing.quote;
+    const nextStatus = input.status ?? existing.status;
+
+    db.prepare('UPDATE vendors SET name = ?, quote = ?, status = ? WHERE id = ? AND fest_id = ?').run(
+      nextName,
+      nextQuote,
+      nextStatus,
+      vendorId,
+      festId
+    );
+  });
+
+  return listVendorsForOrganiser(db, userId, festId);
+}

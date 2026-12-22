@@ -1,5 +1,10 @@
 import type { FestState } from '../types/fest';
-import { validatePlan, type AgentPlan } from './planner';
+import {
+  findBudgetItem,
+  matchesBudgetCategoryKey,
+  validatePlan,
+  type AgentPlan,
+} from './planner';
 
 export function applyDisruptionToState(
   prev: FestState,
@@ -35,19 +40,19 @@ export function applyDisruptionToState(
     };
   } else if (caseId === 'vendor-cancels') {
     const stageAmt =
-      next.budgetItems.find((b) => b.id === 'stage')?.amounts[next.activePlan] ?? 160000;
+      findBudgetItem(next.budgetItems, 'stage')?.amounts[next.activePlan] ?? 160000;
     const chosenName = overrides?.vendorName || 'SoundWave Events';
     const chosenQuote = overrides?.vendorQuote ?? 178000;
     const extra = Math.max(0, chosenQuote - stageAmt);
     const reserveAmt =
-      next.budgetItems.find((b) => b.id === 'reserve')?.amounts[next.activePlan] ?? 0;
+      findBudgetItem(next.budgetItems, 'reserve')?.amounts[next.activePlan] ?? 0;
     if (extra > reserveAmt) return null;
 
     what = `Booked backup ${chosenName} (₹${chosenQuote.toLocaleString('en-IN')}; ₹${extra.toLocaleString('en-IN')} from Reserve)`;
     next = {
       ...next,
       vendors: next.vendors.map((v) =>
-        v.id === 'v1'
+        v.id === 'v1' || v.service.toLowerCase().includes('sound')
           ? {
               ...v,
               name: chosenName,
@@ -59,13 +64,13 @@ export function applyDisruptionToState(
           : v
       ),
       budgetItems: next.budgetItems.map((b) => {
-        if (b.id === 'stage') {
+        if (matchesBudgetCategoryKey(b, 'stage')) {
           return {
             ...b,
             amounts: { ...b.amounts, [next.activePlan]: b.amounts[next.activePlan] + extra },
           };
         }
-        if (b.id === 'reserve') {
+        if (matchesBudgetCategoryKey(b, 'reserve')) {
           return {
             ...b,
             amounts: {
@@ -80,14 +85,14 @@ export function applyDisruptionToState(
   } else if (caseId === 'rain-forecast') {
     const coverCost = overrides?.coverCost ?? 25000;
     const reserveAmt =
-      next.budgetItems.find((b) => b.id === 'reserve')?.amounts[next.activePlan] ?? 0;
+      findBudgetItem(next.budgetItems, 'reserve')?.amounts[next.activePlan] ?? 0;
     if (coverCost > reserveAmt) return null;
 
     what = `Approved Main Ground waterproof covers (₹${coverCost.toLocaleString('en-IN')} from Reserve)`;
     next = {
       ...next,
       budgetItems: next.budgetItems.map((b) => {
-        if (b.id === 'logistics') {
+        if (matchesBudgetCategoryKey(b, 'logistics')) {
           return {
             ...b,
             amounts: {
@@ -96,7 +101,7 @@ export function applyDisruptionToState(
             },
           };
         }
-        if (b.id === 'reserve') {
+        if (matchesBudgetCategoryKey(b, 'reserve')) {
           return {
             ...b,
             amounts: {
@@ -108,11 +113,15 @@ export function applyDisruptionToState(
         return b;
       }),
       mapVenues: next.mapVenues.map((mv) =>
-        mv.id === 'main-ground'
+        mv.id === 'main-ground' || mv.name.toLowerCase().includes('main ground')
           ? { ...mv, nextEvent: 'Opening concert (waterproof stage covers confirmed)' }
           : mv
       ),
-      risks: next.risks.map((r) => (r.id === 'r5' ? { ...r, status: 'Mitigated' } : r)),
+      risks: next.risks.map((r) =>
+        r.id === 'r5' || r.title.toLowerCase().includes('drizzle') || r.title.toLowerCase().includes('rain')
+          ? { ...r, status: 'Mitigated' }
+          : r
+      ),
     };
   }
 
@@ -140,23 +149,24 @@ export function applyPlanToState(
     if (op.type === 'switch_plan') {
       next = { ...next, activePlan: op.plan };
     } else if (op.type === 'set_budget_allocations') {
-      const map = new Map(op.allocations.map((a) => [a.categoryId, a.amount]));
       next = {
         ...next,
         budgetItems: next.budgetItems.map((b) => {
-          const val = map.get(b.id);
-          if (val === undefined) return b;
-          return { ...b, amounts: { ...b.amounts, [next.activePlan]: val } };
+          const match = op.allocations.find(
+            (a) => a.categoryId === b.id || matchesBudgetCategoryKey(b, a.categoryId)
+          );
+          if (!match) return b;
+          return { ...b, amounts: { ...b.amounts, [next.activePlan]: match.amount } };
         }),
       };
     } else if (op.type === 'adjust_budget_category') {
       next = {
         ...next,
         budgetItems: next.budgetItems.map((b) => {
-          if (b.id === op.categoryId) {
+          if (b.id === op.categoryId || matchesBudgetCategoryKey(b, op.categoryId)) {
             return { ...b, amounts: { ...b.amounts, [next.activePlan]: op.newAmount } };
           }
-          if (op.useReserveDelta && b.id === 'reserve') {
+          if (op.useReserveDelta && matchesBudgetCategoryKey(b, 'reserve')) {
             return {
               ...b,
               amounts: {
@@ -250,7 +260,7 @@ export function applyPlanToState(
       };
     } else if (op.type === 'replace_vendor') {
       const stageAmt =
-        next.budgetItems.find((b) => b.id === 'stage')?.amounts[next.activePlan] ?? 160000;
+        findBudgetItem(next.budgetItems, 'stage')?.amounts[next.activePlan] ?? 160000;
       const extra = Math.max(0, op.quote - stageAmt);
       next = {
         ...next,
@@ -260,10 +270,10 @@ export function applyPlanToState(
             : v
         ),
         budgetItems: next.budgetItems.map((b) => {
-          if (b.id === 'stage') {
+          if (matchesBudgetCategoryKey(b, 'stage')) {
             return { ...b, amounts: { ...b.amounts, [next.activePlan]: b.amounts[next.activePlan] + extra } };
           }
-          if (b.id === 'reserve') {
+          if (matchesBudgetCategoryKey(b, 'reserve')) {
             return {
               ...b,
               amounts: { ...b.amounts, [next.activePlan]: Math.max(0, b.amounts[next.activePlan] - extra) },

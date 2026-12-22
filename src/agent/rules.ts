@@ -42,7 +42,9 @@ export function validateOption(
   }
 
   // Rule 2: Stay within the budget (or available reserve)
-  const reserveItem = state.budgetItems.find((b) => b.category.toLowerCase() === 'reserve');
+  const reserveItem = state.budgetItems.find(
+    (b) => b.id === 'reserve' || b.id === 'b-reserve' || b.category.toLowerCase().includes('reserve')
+  );
   const availableReserve = reserveItem ? reserveItem.amounts[state.activePlan] : 0;
   if (option.extraCostFromReserve !== undefined && option.extraCostFromReserve > availableReserve) {
     violations.push({

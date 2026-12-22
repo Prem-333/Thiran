@@ -1,19 +1,49 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { INITIAL_STATE, WHAT_IF_SCENARIOS } from '../data/seed';
-import { fetchScheduleSlotsApi, type ApiScheduleSlot } from '../data/scheduleApi';
 import {
+  createScheduleSlotApi,
+  fetchScheduleSlotsApi,
+  resolveScheduleSlotApi,
+  type ApiScheduleSlot,
+} from '../data/scheduleApi';
+import {
+  addBudgetItemApi,
+  applyWhatIfScenarioApi,
   fetchBudgetApi,
   fetchSponsorsApi,
   fetchWhatIfApi,
+  markSponsorWithdrawnApi,
+  switchBudgetPlanApi,
+  updateBudgetAllocationsApi,
   type BudgetSummaryResponse,
   type WhatIfStateResponse,
 } from '../data/financeApi';
-import { fetchFestSetup, type ApiVenue, type FestSetupBundle } from '../data/setupApi';
-import { fetchTasksAndApprovalsApi } from '../data/tasksApi';
-import { fetchRisksApi, fetchVendorsApi } from '../data/vendorsRisksApi';
 import {
+  fetchFestSetup,
+  updateFestDetailsApi,
+  updateVenueApi,
+  type ApiVenue,
+  type FestSetupBundle,
+} from '../data/setupApi';
+import {
+  approveApprovalApi,
+  createTaskApi,
+  fetchTasksAndApprovalsApi,
+  updateTaskApi,
+} from '../data/tasksApi';
+import {
+  createRiskApi,
+  createVendorApi,
+  fetchRisksApi,
+  fetchVendorsApi,
+  replaceVendorApi,
+  updateRiskStatusApi,
+} from '../data/vendorsRisksApi';
+import {
+  assignVolunteerToShiftApi,
   fetchIncidentsApi,
   fetchOrganiserVolunteersApi,
+  resolveIncidentApi,
   type OrganiserVolunteersResponse,
 } from '../data/volunteersApi';
 import { useAuth } from './AuthContext';
@@ -43,7 +73,12 @@ import {
   processAgentPrompt,
   type AgentChatMessage,
 } from '../agent/chatEngine';
-import type { AgentPlan } from '../agent/planner';
+import {
+  findBudgetItem,
+  matchesBudgetCategoryKey,
+  type AgentPlan,
+  type PlannedOperation,
+} from '../agent/planner';
 import { applyDisruptionToState, applyPlanToState } from '../agent/executor';
 
 const GEMINI_KEY_STORAGE = 'festpilot_gemini_key';
@@ -154,6 +189,7 @@ interface FestContextValue {
   syncRisks: (risks: RiskItem[]) => void;
   syncSponsors: (sponsors: SponsorItem[]) => void;
   syncWhatIfState: (data: WhatIfStateResponse) => void;
+  refreshFestData: () => Promise<void>;
 
   // Reset
   resetAllData: () => void;
@@ -391,6 +427,333 @@ export function FestProvider({ children }: { children: ReactNode }) {
       activeScenarioId: data.activeScenarioId || prev.activeScenarioId,
     }));
   }, []);
+
+  const refreshBackendState = useCallback(
+    async (festId: string) => {
+      const [
+        bundle,
+        scheduleRes,
+        tasksRes,
+        volRes,
+        incRes,
+        budgetRes,
+        vendorsRes,
+        risksRes,
+        sponsorsRes,
+        whatIfRes,
+      ] = await Promise.all([
+        fetchFestSetup(festId),
+        fetchScheduleSlotsApi(festId),
+        fetchTasksAndApprovalsApi(festId),
+        fetchOrganiserVolunteersApi(festId),
+        fetchIncidentsApi(festId),
+        fetchBudgetApi(festId),
+        fetchVendorsApi(festId),
+        fetchRisksApi(festId),
+        fetchSponsorsApi(festId),
+        fetchWhatIfApi(festId),
+      ]);
+      syncSetupBundle(bundle);
+      syncScheduleSlots(scheduleRes.slots);
+      syncTasks(tasksRes.tasks);
+      syncApprovals(tasksRes.approvals);
+      syncVolunteersData(volRes);
+      syncIncidents(incRes.incidents);
+      syncBudgetSummary(budgetRes);
+      syncVendors(vendorsRes.vendors);
+      syncRisks(risksRes.risks);
+      syncSponsors(sponsorsRes.sponsors);
+      syncWhatIfState(whatIfRes);
+    },
+    [
+      syncSetupBundle,
+      syncScheduleSlots,
+      syncTasks,
+      syncApprovals,
+      syncVolunteersData,
+      syncIncidents,
+      syncBudgetSummary,
+      syncVendors,
+      syncRisks,
+      syncSponsors,
+      syncWhatIfState,
+    ]
+  );
+
+  const refreshFestData = useCallback(async () => {
+    if (!activeFestId || activeRole !== 'organiser') return;
+    await refreshBackendState(activeFestId);
+  }, [activeFestId, activeRole, refreshBackendState]);
+
+  const persistDisruptionCaseToBackend = useCallback(
+    async (
+      festId: string,
+      caseId: AgentCaseId,
+      baseState: FestState,
+      overrides?: { vendorName?: string; vendorQuote?: number; coverCost?: number }
+    ) => {
+      if (caseId === 'sponsor-withdraws') {
+        const wi = await fetchWhatIfApi(festId);
+        const target =
+          wi.scenarios.find((s) => s.slug === 'sponsor-withdraw-2l') ||
+          wi.scenarios.find((s) => s.targetPlan === 'save') ||
+          wi.scenarios[0];
+        if (target) {
+          const budget = await applyWhatIfScenarioApi(festId, target.id);
+          syncBudgetSummary(budget);
+          const updatedWi = await fetchWhatIfApi(festId);
+          syncWhatIfState(updatedWi);
+        } else {
+          const budget = await switchBudgetPlanApi(festId, 'save');
+          syncBudgetSummary(budget);
+        }
+        const sponsor = baseState.sponsors.find(
+          (s) => s.id === 'spn2' || s.name.toLowerCase().includes('finserve')
+        );
+        if (sponsor && sponsor.status !== 'Withdrawn') {
+          const spRes = await markSponsorWithdrawnApi(festId, sponsor.id);
+          syncSponsors(spRes.sponsors);
+        }
+      } else if (caseId === 'vendor-cancels') {
+        const stageItem = findBudgetItem(baseState.budgetItems, 'stage');
+        const reserveItem = findBudgetItem(baseState.budgetItems, 'reserve');
+        const stageAmt = stageItem?.amounts[baseState.activePlan] ?? 160000;
+        const reserveAmt = reserveItem?.amounts[baseState.activePlan] ?? 0;
+        const chosenName = overrides?.vendorName || 'SoundWave Events';
+        const chosenQuote = overrides?.vendorQuote ?? 178000;
+        const extra = Math.max(0, chosenQuote - stageAmt);
+
+        const soundVendor =
+          baseState.vendors.find((v) => v.id === 'v1') ||
+          baseState.vendors.find((v) => v.service.toLowerCase().includes('sound'));
+        if (soundVendor) {
+          const vRes = await replaceVendorApi(festId, soundVendor.id, {
+            name: chosenName,
+            quote: chosenQuote,
+            status: 'Confirmed',
+          });
+          syncVendors(vRes.vendors);
+        }
+        const updates: Array<{ id?: string; category?: string; amount: number }> = [];
+        if (stageItem) {
+          updates.push({ id: stageItem.id, category: stageItem.category, amount: stageAmt + extra });
+        }
+        if (reserveItem) {
+          updates.push({
+            id: reserveItem.id,
+            category: reserveItem.category,
+            amount: Math.max(0, reserveAmt - extra),
+          });
+        }
+        if (updates.length > 0) {
+          const budget = await updateBudgetAllocationsApi(festId, { updates });
+          syncBudgetSummary(budget);
+        }
+      } else if (caseId === 'rain-forecast') {
+        const coverCost = overrides?.coverCost ?? 25000;
+        const logisticsItem = findBudgetItem(baseState.budgetItems, 'logistics');
+        const reserveItem = findBudgetItem(baseState.budgetItems, 'reserve');
+        const logAmt = logisticsItem?.amounts[baseState.activePlan] ?? 80000;
+        const reserveAmt = reserveItem?.amounts[baseState.activePlan] ?? 0;
+        const updates: Array<{ id?: string; category?: string; amount: number }> = [];
+        if (logisticsItem) {
+          updates.push({
+            id: logisticsItem.id,
+            category: logisticsItem.category,
+            amount: logAmt + coverCost,
+          });
+        }
+        if (reserveItem) {
+          updates.push({
+            id: reserveItem.id,
+            category: reserveItem.category,
+            amount: Math.max(0, reserveAmt - coverCost),
+          });
+        }
+        if (updates.length > 0) {
+          const budget = await updateBudgetAllocationsApi(festId, { updates });
+          syncBudgetSummary(budget);
+        }
+        const rainRisk =
+          baseState.risks.find((r) => r.id === 'r5') ||
+          baseState.risks.find(
+            (r) =>
+              r.title.toLowerCase().includes('drizzle') ||
+              r.title.toLowerCase().includes('rain')
+          );
+        if (rainRisk) {
+          const rRes = await updateRiskStatusApi(festId, rainRisk.id, 'Mitigated');
+          syncRisks(rRes.risks);
+        }
+      }
+    },
+    [syncBudgetSummary, syncWhatIfState, syncSponsors, syncVendors, syncRisks]
+  );
+
+  const persistOperationsToBackend = useCallback(
+    async (festId: string, operations: PlannedOperation[], baseState: FestState) => {
+      for (const op of operations) {
+        if (op.type === 'switch_plan') {
+          const b = await switchBudgetPlanApi(festId, op.plan);
+          syncBudgetSummary(b);
+        } else if (op.type === 'set_budget_allocations') {
+          const b = await updateBudgetAllocationsApi(festId, {
+            totalBudget: op.totalBudget,
+            updates: op.allocations.map((a) => ({
+              id: a.categoryId,
+              category: a.categoryName,
+              amount: a.amount,
+            })),
+          });
+          syncBudgetSummary(b);
+        } else if (op.type === 'adjust_budget_category') {
+          const reserveItem = findBudgetItem(baseState.budgetItems, 'reserve');
+          const reserveAmt = reserveItem?.amounts[baseState.activePlan] ?? 0;
+          const updates: Array<{ id?: string; category?: string; amount: number }> = [
+            { id: op.categoryId, category: op.categoryName, amount: op.newAmount },
+          ];
+          if (op.useReserveDelta && reserveItem && !matchesBudgetCategoryKey(reserveItem, op.categoryId)) {
+            updates.push({
+              id: reserveItem.id,
+              category: reserveItem.category,
+              amount: Math.max(0, reserveAmt - op.useReserveDelta),
+            });
+          }
+          const b = await updateBudgetAllocationsApi(festId, { updates });
+          syncBudgetSummary(b);
+        } else if (op.type === 'add_budget_item') {
+          const b = await addBudgetItemApi(festId, {
+            category: op.category,
+            priority: op.priority,
+            amount: op.amount,
+            paid: 0,
+            dueDate: op.dueDate,
+          });
+          syncBudgetSummary(b);
+        } else if (op.type === 'add_schedule_slot') {
+          await createScheduleSlotApi(festId, {
+            venueId: op.venueId,
+            day: op.day,
+            title: op.title,
+            kind: op.kind,
+            startHour: op.startHour,
+            endHour: op.endHour,
+          });
+          const sRes = await fetchScheduleSlotsApi(festId);
+          syncScheduleSlots(sRes.slots);
+        } else if (op.type === 'move_schedule_slot') {
+          await resolveScheduleSlotApi(festId, op.slotId, {
+            venueId: op.targetVenueId,
+            startHour: op.startHour,
+            endHour: op.endHour,
+          });
+          const sRes = await fetchScheduleSlotsApi(festId);
+          syncScheduleSlots(sRes.slots);
+        } else if (op.type === 'add_task') {
+          const tRes = await createTaskApi(festId, {
+            title: op.title,
+            area: op.area,
+            owner: op.owner,
+            due: op.due,
+            status: op.status,
+          });
+          syncTasks(tRes.tasks);
+        } else if (op.type === 'complete_task') {
+          const tRes = await updateTaskApi(festId, op.taskId, { status: 'Done' });
+          syncTasks(tRes.tasks);
+        } else if (op.type === 'approve_item') {
+          const aRes = await approveApprovalApi(festId, op.approvalId);
+          syncApprovals(aRes.approvals);
+        } else if (op.type === 'add_vendor') {
+          const vRes = await createVendorApi(festId, {
+            name: op.name,
+            service: op.service,
+            quote: op.quote,
+            status: 'Pending',
+            deadline: op.deadline,
+            backupVendor: op.backupVendor,
+            backupPhone: '+91 98200 00000',
+            contactPerson: op.name,
+            phone: '+91 98200 00001',
+            email: 'vendor@college.edu',
+            draftSubject: `Quote request: ${op.service}`,
+            draftBody: `Please share a quote within ₹${op.quote.toLocaleString('en-IN')}.`,
+          });
+          syncVendors(vRes.vendors);
+        } else if (op.type === 'replace_vendor') {
+          const vRes = await replaceVendorApi(festId, op.vendorId, {
+            name: op.vendorName,
+            quote: op.quote,
+            status: 'Confirmed',
+          });
+          syncVendors(vRes.vendors);
+          const stageItem = findBudgetItem(baseState.budgetItems, 'stage');
+          const reserveItem = findBudgetItem(baseState.budgetItems, 'reserve');
+          const stageAmt = stageItem?.amounts[baseState.activePlan] ?? 160000;
+          const reserveAmt = reserveItem?.amounts[baseState.activePlan] ?? 0;
+          const extra = Math.max(0, op.quote - stageAmt);
+          if (extra > 0 && stageItem && reserveItem) {
+            const b = await updateBudgetAllocationsApi(festId, {
+              updates: [
+                { id: stageItem.id, category: stageItem.category, amount: stageAmt + extra },
+                { id: reserveItem.id, category: reserveItem.category, amount: Math.max(0, reserveAmt - extra) },
+              ],
+            });
+            syncBudgetSummary(b);
+          }
+        } else if (op.type === 'assign_spare_volunteer') {
+          await assignVolunteerToShiftApi(festId, op.shiftId, op.spareId);
+          const volRes = await fetchOrganiserVolunteersApi(festId);
+          syncVolunteersData(volRes);
+        } else if (op.type === 'add_risk') {
+          const rRes = await createRiskApi(festId, {
+            title: op.title,
+            likelihood: op.likelihood,
+            impact: op.impact,
+            owner: op.owner,
+            warningSign: op.warningSign,
+            actionPlan: op.actionPlan,
+            status: op.status,
+          });
+          syncRisks(rRes.risks);
+        } else if (op.type === 'update_risk_status') {
+          const rRes = await updateRiskStatusApi(festId, op.riskId, op.status);
+          syncRisks(rRes.risks);
+        } else if (op.type === 'update_venue_status') {
+          await updateVenueApi(festId, op.venueId, {
+            status: op.status,
+            problemNote: op.status === 'Problem' ? op.problemNote ?? null : null,
+          });
+          const setupRes = await fetchFestSetup(festId);
+          syncSetupBundle(setupRes);
+        } else if (op.type === 'update_fest_details') {
+          const setupRes = await updateFestDetailsApi(festId, {
+            name: op.name,
+            expectedCrowd: op.expectedCrowd,
+            totalBudget: op.totalBudget,
+          });
+          syncSetupBundle(setupRes);
+        } else if (op.type === 'apply_disruption_case') {
+          await persistDisruptionCaseToBackend(festId, op.caseId, baseState, {
+            vendorName: op.vendorName,
+            vendorQuote: op.vendorQuote,
+            coverCost: op.coverCost,
+          });
+        }
+      }
+    },
+    [
+      persistDisruptionCaseToBackend,
+      syncApprovals,
+      syncBudgetSummary,
+      syncRisks,
+      syncScheduleSlots,
+      syncSetupBundle,
+      syncTasks,
+      syncVendors,
+      syncVolunteersData,
+    ]
+  );
 
   useEffect(() => {
     if (authStatus !== 'authenticated' || activeRole !== 'organiser' || !activeFestId) {
@@ -684,6 +1047,14 @@ export function FestProvider({ children }: { children: ReactNode }) {
             : s
         ),
       }));
+      if (activeFestId) {
+        void resolveScheduleSlotApi(activeFestId, slotId, resolution)
+          .then(() => fetchScheduleSlotsApi(activeFestId))
+          .then((res) => syncScheduleSlots(res.slots))
+          .catch(() => {
+            // Keep optimistic resolve
+          });
+      }
       showToast('Clash resolved.', 'green');
     },
 
@@ -778,6 +1149,13 @@ export function FestProvider({ children }: { children: ReactNode }) {
         ...prev,
         risks: prev.risks.map((r) => (r.id === id ? { ...r, status } : r)),
       }));
+      if (activeFestId) {
+        void updateRiskStatusApi(activeFestId, id, status)
+          .then((res) => syncRisks(res.risks))
+          .catch(() => {
+            // Keep optimistic status
+          });
+      }
       showToast(`Risk marked ${status}.`, status === 'Open' ? 'red' : status === 'Watch' ? 'amber' : 'green');
     },
 
@@ -835,6 +1213,7 @@ export function FestProvider({ children }: { children: ReactNode }) {
     },
 
     applyAgentCase: (caseId, whyNote, overrides) => {
+      const snapshotBase = state;
       setState((prev) => {
         const snapshot = JSON.stringify({ ...prev, changeHistory: [] });
         const timestamp = nowTimeLabel();
@@ -855,23 +1234,75 @@ export function FestProvider({ children }: { children: ReactNode }) {
           ],
         };
       });
+      if (activeFestId) {
+        void persistDisruptionCaseToBackend(activeFestId, caseId, snapshotBase, overrides).catch(() => {
+          // Local state updated
+        });
+      }
       showToast('Plan updated and logged to change history.', 'green');
     },
 
     undoHistoryEntry: (entryId) => {
-      setState((prev) => {
-        const entry = prev.changeHistory.find((e) => e.id === entryId);
-        if (!entry) return prev;
-        try {
-          const restored = JSON.parse(entry.snapshot) as FestState;
-          return {
-            ...restored,
-            changeHistory: prev.changeHistory.filter((e) => e.id !== entryId),
-          };
-        } catch {
-          return prev;
-        }
-      });
+      const entry = state.changeHistory.find((e) => e.id === entryId);
+      if (!entry) return;
+      let restoredState: FestState | null = null;
+      try {
+        restoredState = JSON.parse(entry.snapshot) as FestState;
+      } catch {
+        return;
+      }
+      setState((prev) => ({
+        ...restoredState!,
+        changeHistory: prev.changeHistory.filter((e) => e.id !== entryId),
+      }));
+      if (activeFestId && restoredState) {
+        const target = restoredState;
+        void updateBudgetAllocationsApi(activeFestId, {
+          plan: target.activePlan,
+          totalBudget: target.festDetails.totalBudget,
+          updates: target.budgetItems.map((b) => ({
+            id: b.id,
+            category: b.category,
+            amount: b.amounts[target.activePlan],
+          })),
+        })
+          .then(async () => {
+            await updateFestDetailsApi(activeFestId, {
+              name: target.festDetails.name,
+              expectedCrowd: target.festDetails.expectedCrowd,
+              totalBudget: target.festDetails.totalBudget,
+            });
+            for (const v of target.vendors) {
+              const curr = state.vendors.find((cv) => cv.id === v.id);
+              if (curr && (curr.name !== v.name || curr.quote !== v.quote || curr.status !== v.status)) {
+                await replaceVendorApi(activeFestId, v.id, {
+                  name: v.name,
+                  quote: v.quote,
+                  status: v.status,
+                });
+              }
+            }
+            for (const r of target.risks) {
+              const curr = state.risks.find((cr) => cr.id === r.id);
+              if (curr && curr.status !== r.status) {
+                await updateRiskStatusApi(activeFestId, r.id, r.status);
+              }
+            }
+            for (const mv of target.mapVenues) {
+              const curr = state.mapVenues.find((cm) => cm.id === mv.id);
+              if (curr && curr.status !== mv.status) {
+                await updateVenueApi(activeFestId, mv.id, {
+                  status: mv.status,
+                  problemNote: mv.problemNote ?? null,
+                });
+              }
+            }
+            await refreshBackendState(activeFestId);
+          })
+          .catch(() => {
+            // Keep restored local state
+          });
+      }
       showToast('Change undone. Previous state restored.', 'amber');
     },
 
@@ -938,6 +1369,13 @@ export function FestProvider({ children }: { children: ReactNode }) {
           i.id === id ? { ...i, status: 'Resolved' } : i
         ),
       }));
+      if (activeFestId) {
+        void resolveIncidentApi(activeFestId, id)
+          .then((res) => syncIncidents(res.incidents))
+          .catch(() => {
+            // Keep optimistic resolve
+          });
+      }
       showToast('Incident marked resolved.', 'green');
     },
 
@@ -953,6 +1391,7 @@ export function FestProvider({ children }: { children: ReactNode }) {
     syncRisks,
     syncSponsors,
     syncWhatIfState,
+    refreshFestData,
 
     resetAllData: () => {
       setState(INITIAL_STATE);
@@ -968,19 +1407,21 @@ export function FestProvider({ children }: { children: ReactNode }) {
     geminiApiKey,
     setGeminiApiKey,
     executeAgentPlan: (plan) => {
-      let outcome: { ok: boolean; error?: string } = { ok: false };
-      setState((prev) => {
-        const res = applyPlanToState(prev, plan, nowTimeLabel());
-        outcome = { ok: res.ok, error: res.error };
-        return res.ok ? res.state : prev;
-      });
-      if (outcome.ok) {
+      const preState = state;
+      const res = applyPlanToState(preState, plan, nowTimeLabel());
+      if (res.ok) {
+        setState(res.state);
         setPendingPlan(null);
+        if (activeFestId) {
+          void persistOperationsToBackend(activeFestId, plan.operations, preState).catch(() => {
+            // Keep optimistic state
+          });
+        }
         showToast(`Applied "${plan.title}" and saved Undo snapshot.`, 'green');
-      } else if (outcome.error) {
-        showToast(outcome.error, 'red');
+      } else if (res.error) {
+        showToast(res.error, 'red');
       }
-      return outcome;
+      return { ok: res.ok, error: res.error };
     },
     sendChatMessage: async (prompt) => {
       const trimmed = prompt.trim();
@@ -1000,19 +1441,22 @@ export function FestProvider({ children }: { children: ReactNode }) {
         pendingPlan.passes &&
         (lower === 'apply' || lower === 'yes' || lower === 'confirm' || lower === 'accept' || lower === 'do it')
       ) {
-        let outcome: { ok: boolean; error?: string } = { ok: false };
-        setState((prev) => {
-          const res = applyPlanToState(prev, pendingPlan, ts);
-          outcome = { ok: res.ok, error: res.error };
-          return res.ok ? res.state : prev;
-        });
-        const doneText = outcome.ok
-          ? `Applied "${pendingPlan.title}". All views updated and logged to Change history with Undo.`
-          : `Could not apply plan: ${outcome.error}`;
+        const preState = state;
+        const planToApply = pendingPlan;
+        const outcome = applyPlanToState(preState, planToApply, ts);
         if (outcome.ok) {
+          setState(outcome.state);
           setPendingPlan(null);
-          showToast(`Applied "${pendingPlan.title}".`, 'green');
+          if (activeFestId) {
+            void persistOperationsToBackend(activeFestId, planToApply.operations, preState).catch(() => {
+              // Keep optimistic state
+            });
+          }
+          showToast(`Applied "${planToApply.title}".`, 'green');
         }
+        const doneText = outcome.ok
+          ? `Applied "${planToApply.title}". All views updated and logged to Change history with Undo.`
+          : `Could not apply plan: ${outcome.error}`;
         setChatMessages((prev) => [
           ...prev,
           {

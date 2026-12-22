@@ -27,12 +27,14 @@ import {
   listTasksAndApprovals,
   listVendorsForOrganiser,
   markSponsorWithdrawn,
+  replaceVendor,
   selectWhatIfScenario,
   sendVendorRequest,
   setWhatIfDecision,
   switchActiveBudgetPlan,
   toggleTaskDone,
   updateApprovalStatus,
+  updateBudgetAllocations,
   updateBudgetPaid,
   updateRiskStatus,
   updateSponsorReceived,
@@ -592,6 +594,21 @@ export function createApp(deps: AppDependencies) {
     res.json(summary);
   });
 
+  app.patch('/api/fests/:festId/budget/allocations', (req: Request, res: Response) => {
+    const user = requireAuth(req, deps.db, deps.sessionSecret);
+    const body = (req.body ?? {}) as {
+      plan?: BudgetPlanTier;
+      totalBudget?: number;
+      updates?: Array<{ id?: string; category?: string; amount: number }>;
+    };
+    const summary = updateBudgetAllocations(deps.db, user.id, paramStr(req.params.festId), {
+      plan: body.plan,
+      totalBudget: body.totalBudget,
+      updates: Array.isArray(body.updates) ? body.updates : [],
+    });
+    res.json(summary);
+  });
+
   app.get('/api/fests/:festId/sponsors', (req: Request, res: Response) => {
     const user = requireAuth(req, deps.db, deps.sessionSecret);
     res.json({ sponsors: listSponsorsForOrganiser(deps.db, user.id, paramStr(req.params.festId)) });
@@ -731,6 +748,23 @@ export function createApp(deps: AppDependencies) {
       paramStr(req.params.festId),
       paramStr(req.params.vendorId),
       body.status as VendorStatus
+    );
+    res.json({ vendors });
+  });
+
+  app.patch('/api/fests/:festId/vendors/:vendorId', (req: Request, res: Response) => {
+    const user = requireAuth(req, deps.db, deps.sessionSecret);
+    const body = (req.body ?? {}) as {
+      name?: string;
+      quote?: number;
+      status?: VendorStatus;
+    };
+    const vendors = replaceVendor(
+      deps.db,
+      user.id,
+      paramStr(req.params.festId),
+      paramStr(req.params.vendorId),
+      body
     );
     res.json({ vendors });
   });

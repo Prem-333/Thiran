@@ -1,5 +1,6 @@
 import type { FestState } from '../types/fest';
 import { formatINR } from '../utils/format';
+import { findBudgetItem, findVenueByRef } from './planner';
 import { validateOption, type ProposedOption, type RuleViolation } from './rules';
 
 export type AgentCaseId = 'sponsor-withdraws' | 'vendor-cancels' | 'rain-forecast';
@@ -99,7 +100,7 @@ function buildRuleMatrix(
   state: FestState
 ): RuleCheckRow[] {
   const reserveAmt =
-    state.budgetItems.find((b) => b.id === 'reserve')?.amounts[state.activePlan] ?? 0;
+    findBudgetItem(state.budgetItems, 'reserve')?.amounts[state.activePlan] ?? 0;
 
   const budgetFail = violations.find((v) => v.rule === 'Stay within the budget');
   const capFail = violations.find((v) => v.rule === 'Never exceed venue capacity');
@@ -145,19 +146,26 @@ function buildRuleMatrix(
 export function buildAgentAnalysis(caseId: AgentCaseId, state: FestState): AgentCaseAnalysis {
   const planTotal = state.budgetItems.reduce((sum, b) => sum + b.amounts[state.activePlan], 0);
   const reserveAmt =
-    state.budgetItems.find((b) => b.id === 'reserve')?.amounts[state.activePlan] ?? 0;
+    findBudgetItem(state.budgetItems, 'reserve')?.amounts[state.activePlan] ?? 0;
   const securityAmt =
-    state.budgetItems.find((b) => b.id === 'security')?.amounts[state.activePlan] ?? 0;
+    findBudgetItem(state.budgetItems, 'security')?.amounts[state.activePlan] ?? 0;
   const stageAmt =
-    state.budgetItems.find((b) => b.id === 'stage')?.amounts[state.activePlan] ?? 160000;
+    findBudgetItem(state.budgetItems, 'stage')?.amounts[state.activePlan] ?? 160000;
   const logisticsAmt =
-    state.budgetItems.find((b) => b.id === 'logistics')?.amounts[state.activePlan] ?? 80000;
+    findBudgetItem(state.budgetItems, 'logistics')?.amounts[state.activePlan] ?? 80000;
 
-  const soundVendor = state.vendors.find((v) => v.id === 'v1') || state.vendors[0];
-  const mainGround = state.mapVenues.find((v) => v.id === 'main-ground');
-  const auditorium = state.mapVenues.find((v) => v.id === 'auditorium');
-  const rainRisk = state.risks.find((r) => r.id === 'r5');
-  const openingConcert = state.scheduleSlots.find((s) => s.id === 's3');
+  const soundVendor =
+    state.vendors.find((v) => v.id === 'v1') ||
+    state.vendors.find((v) => v.service.toLowerCase().includes('sound')) ||
+    state.vendors[0];
+  const mainGround = findVenueByRef(state.mapVenues, 'main-ground') || findVenueByRef(state.mapVenues, 'Main Ground');
+  const auditorium = findVenueByRef(state.mapVenues, 'auditorium') || findVenueByRef(state.mapVenues, 'Auditorium');
+  const rainRisk =
+    state.risks.find((r) => r.id === 'r5') ||
+    state.risks.find((r) => r.title.toLowerCase().includes('drizzle') || r.title.toLowerCase().includes('rain'));
+  const openingConcert =
+    state.scheduleSlots.find((s) => s.id === 's3') ||
+    state.scheduleSlots.find((s) => s.title.toLowerCase().includes('concert'));
 
   if (caseId === 'sponsor-withdraws') {
     const alreadyApplied = state.activePlan === 'save' && state.whatIfDecision === 'accepted';

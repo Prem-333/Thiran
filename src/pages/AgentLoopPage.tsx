@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   Check,
@@ -18,6 +18,7 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
+import { findBudgetItem } from '../agent/planner';
 import { validateOption } from '../agent/rules';
 import {
   CASE_PRESETS,
@@ -28,6 +29,7 @@ import {
 import { AppShell } from '../components/AppShell';
 import { Modal } from '../components/Modal';
 import { StatusBadge } from '../components/StatusBadge';
+import { useAuth } from '../state/AuthContext';
 import { useFest } from '../state/FestContext';
 import type { ScheduleDay } from '../types/fest';
 import { APP_TODAY_LABEL, formatINR } from '../utils/format';
@@ -52,6 +54,7 @@ const ALL_MODULES: Array<'Budget' | 'Schedule' | 'Vendors' | 'Volunteers' | 'Ris
 ];
 
 export function AgentLoopPage() {
+  const { activeFestId } = useAuth();
   const {
     state,
     applyAgentCase,
@@ -59,10 +62,18 @@ export function AgentLoopPage() {
     addEquipmentBooking,
     deleteEquipmentBooking,
     resolveIncident,
+    refreshFestData,
     showToast,
     setChatOpen,
     sendChatMessage,
   } = useFest();
+
+  useEffect(() => {
+    if (!activeFestId) return;
+    void refreshFestData().catch(() => {
+      // Keep cached context state on transient network failure
+    });
+  }, [activeFestId, refreshFestData]);
 
   const [role, setRole] = useState<UserRole>('Fest Head');
   const [viewState, setViewState] = useState<ViewState>('live');
@@ -129,11 +140,11 @@ export function AgentLoopPage() {
   const spentPct = totalBudget > 0 ? Math.min(100, Math.round((totalSpent / totalBudget) * 100)) : 0;
 
   const stageAmt =
-    state.budgetItems.find((b) => b.id === 'stage')?.amounts[state.activePlan] ?? 160000;
+    findBudgetItem(state.budgetItems, 'stage')?.amounts[state.activePlan] ?? 160000;
   const reserveAmt =
-    state.budgetItems.find((b) => b.id === 'reserve')?.amounts[state.activePlan] ?? 0;
+    findBudgetItem(state.budgetItems, 'reserve')?.amounts[state.activePlan] ?? 0;
   const securityAmt =
-    state.budgetItems.find((b) => b.id === 'security')?.amounts[state.activePlan] ?? 80000;
+    findBudgetItem(state.budgetItems, 'security')?.amounts[state.activePlan] ?? 80000;
 
   const editValidation =
     selectedCaseId === 'vendor-cancels'
@@ -183,6 +194,13 @@ export function AgentLoopPage() {
   const withdrawnSponsors = state.sponsors.filter((s) => s.status === 'Withdrawn');
   const openIncidents = state.incidents.filter((i) => i.status === 'Open');
 
+  const soundVendor =
+    state.vendors.find((v) => v.id === 'v1') ||
+    state.vendors.find((v) => v.service.toLowerCase().includes('sound'));
+  const rainRisk =
+    state.risks.find((r) => r.id === 'r5') ||
+    state.risks.find((r) => r.title.toLowerCase().includes('drizzle') || r.title.toLowerCase().includes('rain'));
+
   const incomingChanges = [
     {
       id: 'inc-vendor-cancel',
@@ -190,7 +208,7 @@ export function AgentLoopPage() {
       source: 'Vendor update',
       time: '11:20 AM',
       severity: 'High' as const,
-      status: state.vendors.find((v) => v.id === 'v1')?.name === 'SoundWave Events' ? 'Resolved' : 'Open',
+      status: soundVendor?.name === 'SoundWave Events' ? 'Resolved' : 'Open',
       targetCase: 'vendor-cancels' as AgentCaseId,
     },
     {
@@ -199,7 +217,7 @@ export function AgentLoopPage() {
       source: 'Weather forecast',
       time: '11:05 AM',
       severity: 'High' as const,
-      status: state.risks.find((r) => r.id === 'r5')?.status === 'Mitigated' ? 'Resolved' : 'Open',
+      status: rainRisk?.status === 'Mitigated' ? 'Resolved' : 'Open',
       targetCase: 'rain-forecast' as AgentCaseId,
     },
     {

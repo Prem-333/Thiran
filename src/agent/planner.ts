@@ -1,5 +1,7 @@
 import type {
+  BudgetLineItem,
   FestState,
+  MapVenue,
   PriorityKind,
   RiskStatus,
   ScheduleDay,
@@ -9,6 +11,54 @@ import type {
 import { formatINR } from '../utils/format';
 import type { RuleViolation } from './rules';
 import type { AgentCaseId } from './scenarios';
+
+export type BudgetCategoryKey =
+  | 'artists'
+  | 'stage'
+  | 'food'
+  | 'security'
+  | 'marketing'
+  | 'logistics'
+  | 'reserve';
+
+export function matchesBudgetCategoryKey(
+  item: Pick<BudgetLineItem, 'id' | 'category'>,
+  keyOrId: string
+): boolean {
+  const k = keyOrId.toLowerCase();
+  const id = item.id.toLowerCase();
+  const cat = item.category.toLowerCase();
+  if (id === k || id === `b-${k}` || `b-${id}` === k) return true;
+  if (k === 'artists' || k.includes('artist')) return cat.includes('artist');
+  if (k === 'stage' || k.includes('stage') || k.includes('sound'))
+    return cat.includes('stage') || cat.includes('sound');
+  if (k === 'food' || k.includes('food') || k.includes('hospitality'))
+    return cat.includes('food') || cat.includes('hospitality');
+  if (k === 'security' || k.includes('security') || k.includes('medical') || k.includes('safety'))
+    return cat.includes('security') || cat.includes('medical');
+  if (k === 'marketing' || k.includes('market')) return cat.includes('market');
+  if (k === 'logistics' || k.includes('logistic')) return cat.includes('logistic');
+  if (k === 'reserve' || k.includes('reserve')) return cat.includes('reserve');
+  return cat === k;
+}
+
+export function findBudgetItem(
+  items: BudgetLineItem[],
+  keyOrId: string
+): BudgetLineItem | undefined {
+  return items.find((item) => matchesBudgetCategoryKey(item, keyOrId));
+}
+
+export function findVenueByRef(venues: MapVenue[], idOrName: string): MapVenue | undefined {
+  const q = idOrName.toLowerCase();
+  return venues.find(
+    (v) =>
+      v.id === idOrName ||
+      v.id.toLowerCase() === q ||
+      v.name.toLowerCase() === q ||
+      v.name.toLowerCase().includes(q)
+  );
+}
 
 export type PlannedOperation =
   | { type: 'switch_plan'; plan: 'save' | 'balanced' | 'big' }
@@ -161,17 +211,27 @@ export function validatePlan(plan: AgentPlan, state: FestState): {
 } {
   const violations: RuleViolation[] = [];
   const reserveBase =
-    state.budgetItems.find((b) => b.id === 'reserve')?.amounts[state.activePlan] ?? 0;
+    findBudgetItem(state.budgetItems, 'reserve')?.amounts[state.activePlan] ?? 0;
   const securityBase =
-    state.budgetItems.find((b) => b.id === 'security')?.amounts[state.activePlan] ?? 80000;
+    findBudgetItem(state.budgetItems, 'security')?.amounts[state.activePlan] ?? 80000;
   const totalBase = state.budgetItems.reduce((s, b) => s + b.amounts[state.activePlan], 0);
 
   let reserveRemaining = reserveBase;
 
   for (const op of plan.operations) {
     if (op.type === 'set_budget_allocations') {
-      const sec = op.allocations.find((a) => a.categoryId === 'security');
-      const res = op.allocations.find((a) => a.categoryId === 'reserve');
+      const sec = op.allocations.find(
+        (a) =>
+          a.categoryId === 'security' ||
+          a.categoryId === 'b-security' ||
+          a.categoryName.toLowerCase().includes('security')
+      );
+      const res = op.allocations.find(
+        (a) =>
+          a.categoryId === 'reserve' ||
+          a.categoryId === 'b-reserve' ||
+          a.categoryName.toLowerCase().includes('reserve')
+      );
       const minSec = Math.min(80000, securityBase);
       if (sec && sec.amount < minSec) {
         violations.push({
@@ -195,7 +255,11 @@ export function validatePlan(plan: AgentPlan, state: FestState): {
     }
 
     if (op.type === 'adjust_budget_category') {
-      if (op.categoryId === 'security' && op.newAmount < securityBase) {
+      const isSecurity =
+        op.categoryId === 'security' ||
+        op.categoryId === 'b-security' ||
+        op.categoryName.toLowerCase().includes('security');
+      if (isSecurity && op.newAmount < securityBase) {
         violations.push({
           rule: 'Never cut safety or medical spending',
           detail: `Cannot reduce Security & medical below ${formatINR(securityBase)}.`,
@@ -264,7 +328,7 @@ export function validatePlan(plan: AgentPlan, state: FestState): {
 
     if (op.type === 'replace_vendor') {
       const stageCap =
-        state.budgetItems.find((b) => b.id === 'stage')?.amounts[state.activePlan] ?? 160000;
+        findBudgetItem(state.budgetItems, 'stage')?.amounts[state.activePlan] ?? 160000;
       const extra = Math.max(0, op.quote - stageCap);
       if (extra > reserveRemaining) {
         violations.push({
@@ -320,7 +384,7 @@ export function validatePlan(plan: AgentPlan, state: FestState): {
     if (op.type === 'apply_disruption_case') {
       if (op.caseId === 'vendor-cancels') {
         const stageCap =
-          state.budgetItems.find((b) => b.id === 'stage')?.amounts[state.activePlan] ?? 160000;
+          findBudgetItem(state.budgetItems, 'stage')?.amounts[state.activePlan] ?? 160000;
         const quote = op.vendorQuote ?? 178000;
         const extra = Math.max(0, quote - stageCap);
         if (extra > reserveRemaining) {
@@ -412,13 +476,23 @@ export function buildCustomBudgetPlan(targetTotal: number, state: FestState): Ag
     amount: cleanTotal - runningFlex - allocations[weights.length - 1].amount - securityFloor,
   });
 
-  // Sort back in canonical seed order
+  // Sort back in canonical seed order and preserve exact matching IDs from live state
   const order = ['artists', 'stage', 'food', 'security', 'marketing', 'logistics', 'reserve'];
   allocations.sort((a, b) => order.indexOf(a.categoryId) - order.indexOf(b.categoryId));
 
-  const beforeAfter: PlanPreviewRow[] = allocations.map((a) => {
+  const resolvedAllocations = allocations.map((a) => {
+    const matched = findBudgetItem(state.budgetItems, a.categoryId);
+    return {
+      categoryId: matched?.id ?? a.categoryId,
+      categoryName: matched?.category ?? a.categoryName,
+      amount: a.amount,
+      key: a.categoryId,
+    };
+  });
+
+  const beforeAfter: PlanPreviewRow[] = resolvedAllocations.map((a) => {
     const prevAmt =
-      state.budgetItems.find((b) => b.id === a.categoryId)?.amounts[state.activePlan] ?? 0;
+      findBudgetItem(state.budgetItems, a.key)?.amounts[state.activePlan] ?? 0;
     const delta = a.amount - prevAmt;
     return {
       label: a.categoryName,
@@ -426,7 +500,7 @@ export function buildCustomBudgetPlan(targetTotal: number, state: FestState): Ag
       after: formatINR(a.amount),
       change: delta === 0 ? 'Unchanged' : formatINR(delta, true),
       tone:
-        a.categoryId === 'security' || a.categoryId === 'reserve'
+        a.key === 'security' || a.key === 'reserve'
           ? 'green'
           : delta < 0
           ? 'amber'
@@ -445,7 +519,11 @@ export function buildCustomBudgetPlan(targetTotal: number, state: FestState): Ag
       {
         type: 'set_budget_allocations',
         totalBudget: cleanTotal,
-        allocations,
+        allocations: resolvedAllocations.map(({ categoryId, categoryName, amount }) => ({
+          categoryId,
+          categoryName,
+          amount,
+        })),
       },
       {
         type: 'update_fest_details',

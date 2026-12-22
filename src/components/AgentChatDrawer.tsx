@@ -21,6 +21,7 @@ import {
 } from '../agent/chatEngine';
 import {
   buildCustomBudgetPlan,
+  findVenueByRef,
   validatePlan,
   type AgentPlan,
 } from '../agent/planner';
@@ -204,13 +205,19 @@ export function AgentChatDrawer() {
       showToast('Draft plan discarded. Active plan unchanged.', 'amber');
       appendAssistantNote('Discarded draft plan. Active fest plan remains unchanged.');
     } else if (action.kind === 'resolve-clash' && action.slotId) {
+      const clashSlot = state.scheduleSlots.find((s) => s.id === action.slotId);
+      const fallbackVenue =
+        findVenueByRef(state.mapVenues, 'seminar') ||
+        state.mapVenues.find((v) => v.id !== clashSlot?.venueId);
+      const targetVenueId = fallbackVenue?.id ?? 'seminar-a';
+      const targetVenueName = fallbackVenue?.name ?? 'Seminar Hall A';
       resolveScheduleClash(action.slotId, {
-        venueId: 'seminar-a',
+        venueId: targetVenueId,
         startHour: 16,
         endHour: 17,
       });
       appendAssistantNote(
-        'Moved Debate semi-final setup to Seminar Hall A (4:00 PM - 5:00 PM). Day 1 clash cleared.'
+        `Moved conflicting slot to ${targetVenueName} (4:00 PM - 5:00 PM). Schedule clash cleared.`
       );
     } else if (action.kind === 'undo-latest' && action.entryId) {
       undoHistoryEntry(action.entryId);

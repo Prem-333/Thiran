@@ -2,6 +2,9 @@ import type { FestState, ScheduleDay, VenueStatus } from '../types/fest';
 import { formatINR } from '../utils/format';
 import {
   buildCustomBudgetPlan,
+  findBudgetItem,
+  findVenueByRef,
+  matchesBudgetCategoryKey,
   validatePlan,
   type AgentPlan,
   type PlannedOperation,
@@ -57,11 +60,11 @@ function parseVenueFromText(text: string, state: FestState) {
   const q = text.toLowerCase();
   return (
     state.mapVenues.find((v) => q.includes(v.name.toLowerCase())) ||
-    (q.includes('seminar') ? state.mapVenues.find((v) => v.id === 'seminar-a') : undefined) ||
-    (q.includes('food') ? state.mapVenues.find((v) => v.id === 'food-court') : undefined) ||
-    (q.includes('amphi') ? state.mapVenues.find((v) => v.id === 'amphitheatre') : undefined) ||
-    (q.includes('main') ? state.mapVenues.find((v) => v.id === 'main-ground') : undefined) ||
-    (q.includes('audi') ? state.mapVenues.find((v) => v.id === 'auditorium') : undefined)
+    (q.includes('seminar') ? findVenueByRef(state.mapVenues, 'seminar') : undefined) ||
+    (q.includes('food') ? findVenueByRef(state.mapVenues, 'food') : undefined) ||
+    (q.includes('amphi') ? findVenueByRef(state.mapVenues, 'amphi') : undefined) ||
+    (q.includes('main') ? findVenueByRef(state.mapVenues, 'main') : undefined) ||
+    (q.includes('audi') ? findVenueByRef(state.mapVenues, 'auditorium') : undefined)
   );
 }
 
@@ -99,17 +102,17 @@ function parseTimeRangeFromText(text: string): { startHour: number; endHour: num
 
 function parseCategoryFromText(text: string, state: FestState) {
   const q = text.toLowerCase();
-  if (q.includes('artist')) return state.budgetItems.find((b) => b.id === 'artists');
+  if (q.includes('artist')) return findBudgetItem(state.budgetItems, 'artists');
   if (q.includes('stage') || q.includes('sound') || q.includes('light'))
-    return state.budgetItems.find((b) => b.id === 'stage');
+    return findBudgetItem(state.budgetItems, 'stage');
   if (q.includes('food') || q.includes('hospitality') || q.includes('cater'))
-    return state.budgetItems.find((b) => b.id === 'food');
+    return findBudgetItem(state.budgetItems, 'food');
   if (q.includes('security') || q.includes('safety') || q.includes('medical'))
-    return state.budgetItems.find((b) => b.id === 'security');
-  if (q.includes('market')) return state.budgetItems.find((b) => b.id === 'marketing');
+    return findBudgetItem(state.budgetItems, 'security');
+  if (q.includes('market')) return findBudgetItem(state.budgetItems, 'marketing');
   if (q.includes('logistic') || q.includes('dg') || q.includes('generator'))
-    return state.budgetItems.find((b) => b.id === 'logistics');
-  if (q.includes('reserve')) return state.budgetItems.find((b) => b.id === 'reserve');
+    return findBudgetItem(state.budgetItems, 'logistics');
+  if (q.includes('reserve')) return findBudgetItem(state.budgetItems, 'reserve');
   return undefined;
 }
 
@@ -176,7 +179,9 @@ export function modifyPendingPlanFromText(
   const setAllocOp = pendingPlan.operations.find((o) => o.type === 'set_budget_allocations');
   if (setAllocOp && setAllocOp.type === 'set_budget_allocations' && cat && amt !== null) {
     const nextAllocs = setAllocOp.allocations.map((a) =>
-      a.categoryId === cat.id ? { ...a, amount: amt } : a
+      a.categoryId === cat.id || matchesBudgetCategoryKey(cat, a.categoryId)
+        ? { ...a, amount: amt }
+        : a
     );
     const nextTotal = nextAllocs.reduce((s, a) => s + a.amount, 0);
     const nextPlan: AgentPlan = {
@@ -190,19 +195,17 @@ export function modifyPendingPlanFromText(
       ],
       beforeAfter: nextAllocs.map((a) => {
         const prev =
-          state.budgetItems.find((b) => b.id === a.categoryId)?.amounts[state.activePlan] ?? 0;
+          findBudgetItem(state.budgetItems, a.categoryId)?.amounts[state.activePlan] ?? 0;
         const d = a.amount - prev;
+        const isProtected =
+          matchesBudgetCategoryKey({ id: a.categoryId, category: a.categoryName }, 'security') ||
+          matchesBudgetCategoryKey({ id: a.categoryId, category: a.categoryName }, 'reserve');
         return {
           label: a.categoryName,
           before: formatINR(prev),
           after: formatINR(a.amount),
           change: d === 0 ? 'Unchanged' : formatINR(d, true),
-          tone:
-            a.categoryId === 'security' || a.categoryId === 'reserve'
-              ? 'green'
-              : d < 0
-              ? 'amber'
-              : 'green',
+          tone: isProtected ? 'green' : d < 0 ? 'amber' : 'green',
         };
       }),
     };
@@ -225,9 +228,9 @@ export function modifyPendingPlanFromText(
         : caseOp;
 
     const stageAmt =
-      state.budgetItems.find((b) => b.id === 'stage')?.amounts[state.activePlan] ?? 160000;
+      findBudgetItem(state.budgetItems, 'stage')?.amounts[state.activePlan] ?? 160000;
     const reserveAmt =
-      state.budgetItems.find((b) => b.id === 'reserve')?.amounts[state.activePlan] ?? 0;
+      findBudgetItem(state.budgetItems, 'reserve')?.amounts[state.activePlan] ?? 0;
     const extra =
       caseOp.caseId === 'vendor-cancels' ? Math.max(0, amt - stageAmt) : amt;
 
@@ -412,13 +415,14 @@ export function processAgentPrompt(
     let nextAmt = parsedAmt;
     let useReserve = 0;
 
+    const isReserveCat = matchesBudgetCategoryKey(matchedCategory, 'reserve');
     if (q.includes('cut') || q.includes('reduce') || q.includes('decrease') || q.includes('trim')) {
       nextAmt = curr - parsedAmt;
     } else if (q.includes('increase') || q.includes('add') || q.includes('boost')) {
       nextAmt = curr + parsedAmt;
-      if (matchedCategory.id !== 'reserve') useReserve = parsedAmt;
+      if (!isReserveCat) useReserve = parsedAmt;
     } else {
-      if (nextAmt > curr && matchedCategory.id !== 'reserve') {
+      if (nextAmt > curr && !isReserveCat) {
         useReserve = nextAmt - curr;
       }
     }
@@ -994,8 +998,8 @@ export function processAgentPrompt(
   if (q.includes('paid') || q.includes('spent') || q.includes('reserve') || q.includes('budget') || q.includes('sponsor') || q.includes('status')) {
     const total = state.budgetItems.reduce((s, i) => s + i.amounts[state.activePlan], 0);
     const paid = state.budgetItems.reduce((s, i) => s + i.paid, 0);
-    const reserve = state.budgetItems.find((i) => i.id === 'reserve')?.amounts[state.activePlan] ?? 0;
-    const security = state.budgetItems.find((i) => i.id === 'security')?.amounts[state.activePlan] ?? 0;
+    const reserve = findBudgetItem(state.budgetItems, 'reserve')?.amounts[state.activePlan] ?? 0;
+    const security = findBudgetItem(state.budgetItems, 'security')?.amounts[state.activePlan] ?? 0;
     return {
       text: `Active plan: ${state.activePlan.toUpperCase()} (${formatINR(total)}). Paid: ${formatINR(paid)} · Remaining: ${formatINR(total - paid)}.\nSafety: ${formatINR(security)} · Reserve: ${formatINR(reserve)}.`,
       checkedTools: ['Budget', 'Sponsors'],

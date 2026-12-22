@@ -1,4 +1,13 @@
+import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
+import { createApp } from '../server/app.ts';
+import { applySchema, openDatabase } from '../server/db/database.ts';
+import {
+  DEMO_FEST_ID,
+  DEMO_ORGANISER_EMAIL,
+  DEMO_ORGANISER_PASSWORD,
+  seedDatabase,
+} from '../server/seedData.ts';
 import {
   modifyPendingPlanFromText,
   processAgentPrompt,
@@ -6,6 +15,7 @@ import {
 import { applyPlanToState } from '../src/agent/executor';
 import {
   buildCustomBudgetPlan,
+  findBudgetItem,
   validatePlan,
   type AgentPlan,
 } from '../src/agent/planner';
@@ -268,5 +278,94 @@ describe('FestPilot AI Planner, Hard Rules, Multi-turn Edit & Execution', () => 
     );
     expect(nextOps.mapVenues.find((v) => v.id === 'main-ground')?.status).toBe('Ready');
     expect(nextOps.changeHistory).toHaveLength(2);
+  });
+
+  it('hydrates backend b-* IDs seamlessly and persists AI allocations & vendor swaps over HTTP', async () => {
+    const db = openDatabase(':memory:');
+    applySchema(db);
+    seedDatabase(db);
+    const app = createApp({ db, sessionSecret: 'test-agent-sync', uploadDir: 'uploads' });
+    const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const loginRes = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: DEMO_ORGANISER_EMAIL, password: DEMO_ORGANISER_PASSWORD }),
+      });
+      const cookie = loginRes.headers.get('set-cookie')?.split(';')[0] ?? '';
+      expect(cookie).toContain('festpilot_session=');
+
+      const budgetRes = await fetch(`${base}/api/fests/${DEMO_FEST_ID}/budget`, {
+        headers: { Cookie: cookie },
+      });
+      const budgetJson = (await budgetRes.json()) as {
+        activePlan: 'save' | 'balanced' | 'big';
+        items: typeof INITIAL_STATE.budgetItems;
+      };
+      // Seeded DB uses b-artists, b-security, b-reserve IDs
+      const hydratedState = {
+        ...INITIAL_STATE,
+        activePlan: budgetJson.activePlan,
+        budgetItems: budgetJson.items,
+      };
+      expect(findBudgetItem(hydratedState.budgetItems, 'reserve')?.id).toBe('b-reserve');
+
+      const customPlan = buildCustomBudgetPlan(650000, hydratedState);
+      expect(validatePlan(customPlan, hydratedState).passes).toBe(true);
+      const allocOp = customPlan.operations.find((o) => o.type === 'set_budget_allocations');
+      expect(allocOp?.type).toBe('set_budget_allocations');
+
+      if (allocOp && allocOp.type === 'set_budget_allocations') {
+        const patchRes = await fetch(`${base}/api/fests/${DEMO_FEST_ID}/budget/allocations`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie },
+          body: JSON.stringify({
+            totalBudget: allocOp.totalBudget,
+            updates: allocOp.allocations.map((a) => ({
+              id: a.categoryId,
+              category: a.categoryName,
+              amount: a.amount,
+            })),
+          }),
+        });
+        expect(patchRes.status).toBe(200);
+        const updatedBudget = (await patchRes.json()) as {
+          totalBudgetSetting: number;
+          items: typeof INITIAL_STATE.budgetItems;
+        };
+        expect(updatedBudget.totalBudgetSetting).toBe(650000);
+        const dbSum = updatedBudget.items.reduce(
+          (sum, it) => sum + it.amounts[budgetJson.activePlan],
+          0
+        );
+        expect(dbSum).toBe(650000);
+      }
+
+      // Vendor swap endpoint persists across Budget & Vendors modules
+      const vendorPatch = await fetch(`${base}/api/fests/${DEMO_FEST_ID}/vendors/v1`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({
+          name: 'SoundWave Events',
+          quote: 178000,
+          status: 'Confirmed',
+        }),
+      });
+      expect(vendorPatch.status).toBe(200);
+      const vendorsJson = (await vendorPatch.json()) as {
+        vendors: Array<{ id: string; name: string; quote: number; status: string }>;
+      };
+      const v1 = vendorsJson.vendors.find((v) => v.id === 'v1');
+      expect(v1?.name).toBe('SoundWave Events');
+      expect(v1?.quote).toBe(178000);
+      expect(v1?.status).toBe('Confirmed');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      db.close();
+    }
   });
 });
