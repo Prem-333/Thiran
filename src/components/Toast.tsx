@@ -13,9 +13,9 @@ export function Toast() {
   if (!toast) return null;
 
   return (
-    <div className="fixed bottom-4 right-4 z-[60]">
+    <div className="fixed right-4 top-16 z-[60]">
       <div
-        className={`flex items-center gap-3 rounded-[6px] border px-4 py-2.5 text-[13px] font-medium ${TONE_MAP[toast.tone]}`}
+        className={`flex items-center gap-3 rounded-[6px] border px-4 py-2.5 text-[13px] font-medium shadow-sm ${TONE_MAP[toast.tone]}`}
         role="status"
       >
         <span>{toast.message}</span>
